@@ -66,7 +66,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       if (cachedUser) {
         try {
           set({ user: JSON.parse(cachedUser), isAuthenticated: true })
-        } catch {}
+        } catch {
+          // Ignore a corrupt cached user; loadUser below refreshes it.
+        }
       }
       // Then refresh from API
       await get().loadUser()

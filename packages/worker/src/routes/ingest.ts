@@ -140,7 +140,7 @@ app.post('/idl', ingestKeyMiddleware, async (c) => {
     let programDescription = body.programDescription || body.aiDescription || ''
 
     // ── 1. Find or create project ──────────────────────────────────
-    let project = await db
+    const project = await db
       .prepare('SELECT id, name FROM projects WHERE program_id = ? LIMIT 1')
       .bind(body.programId)
       .first()

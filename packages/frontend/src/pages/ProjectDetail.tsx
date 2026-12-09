@@ -205,10 +205,11 @@ export default function ProjectDetail(): JSX.Element {
               setAIAnalysis(analysisData.analysis)
             }
             break
-          case 'addresses':
+          case 'addresses': {
             const addrData = await listKnownAddresses(projectId)
             setKnownAddresses(addrData)
             break
+          }
           case 'pda':
             if (!pdaData) {
               const data = await listPdaAccounts(projectId)

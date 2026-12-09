@@ -356,7 +356,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
             if (projectIds.length > 0) {
               const placeholders = projectIds.map(() => '?').join(',')
               const { results: scopedRows } = await db
-                ?.prepare(
+                .prepare(
                   `SELECT p.id FROM projects p
                    JOIN program_list_items pli ON pli.project_id = p.id AND pli.list_id = ?
                    WHERE p.id IN (${placeholders}) AND p.is_public = 1${manualCond}`,
@@ -392,7 +392,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           if (scopeListId) {
             // Return all programs in the scoped list, sorted by usage
             const { results: rows } = await db
-              ?.prepare(
+              .prepare(
                 `SELECT p.id, p.name, p.program_id, p.description, p.updated_at, u.username,
                         pm.unique_users_7d, pm.tx_count_7d, pm.fees_sol_7d
                  FROM projects p LEFT JOIN users u ON p.user_id = u.id
@@ -408,7 +408,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           } else {
             // Return most-used public programs
             const { results: rows } = await db
-              ?.prepare(
+              .prepare(
                 `SELECT p.id, p.name, p.program_id, p.description, p.updated_at, u.username,
                         pm.unique_users_7d, pm.tx_count_7d, pm.fees_sol_7d
                  FROM projects p LEFT JOIN users u ON p.user_id = u.id

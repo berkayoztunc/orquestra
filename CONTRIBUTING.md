@@ -62,7 +62,7 @@ fix(frontend): keep selected tab after reload
 docs: document the Flow Engine budgets
 ```
 
-Pull requests target `main`. Describe the problem, the change and how you tested it, and link related issues (`Closes #123`). Merges to `main` deploy to production through CI.
+Pull requests target `main`. Describe the problem, the change and how you tested it, and link related issues (`Closes #123`). Merges to `main` deploy the worker to production through Workers Builds (see [docs/deployment.md](./docs/deployment.md)).
 
 ## Reporting issues
 

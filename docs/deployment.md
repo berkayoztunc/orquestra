@@ -2,6 +2,13 @@
 
 Orquestra deploys the backend to Cloudflare Workers and the frontend to Cloudflare Pages.
 
+## Continuous Deployment
+
+- **Worker:** [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/) deploys `orquestra-worker-prod` on every push to `main`, through the Cloudflare GitHub app (no API token in GitHub). Build command `bun install`, deploy command `bunx wrangler deploy --env production`. Build logs are in the Cloudflare dashboard.
+- **Frontend:** the `orquestra` Pages project is a direct-upload project, so it is deployed with `bun run deploy:pages` (see below).
+- **GitHub Actions** only runs checks (type-check, lint, knip, test, build) on pushes and pull requests; it does not deploy.
+- **D1 migrations** are not applied automatically: run `bun run db:migrate` before merging a change that needs a new migration.
+
 ## Build
 
 ```bash

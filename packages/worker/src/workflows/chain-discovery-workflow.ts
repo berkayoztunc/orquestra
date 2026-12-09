@@ -1,7 +1,7 @@
 import { WorkflowEntrypoint, WorkflowStep, WorkflowEvent } from 'cloudflare:workers'
 import type { D1Database, KVNamespace } from '@cloudflare/workers-types'
 import { getSignaturesSince, getTransaction, extractDeployedProgramId, type SignatureInfo } from '../utils/solana-rpc'
-import { buildMainnetRpcUrlList } from '../utils/solana-rpc'
+import { buildBackgroundRpcUrlList } from '../utils/solana-rpc'
 import { recordWorkflowInstance, hasActiveInstance } from '../services/workflow-registry'
 import { LAST_CHAIN_DISCOVERY_KV_KEY } from '../services/pipeline-health'
 import { generateId } from '../utils/id'
@@ -61,7 +61,7 @@ export class ChainDiscoveryWorkflow extends WorkflowEntrypoint<Env, Params> {
     const startedAt = Date.now()
     console.log(`${TAG} started (trigger=${trigger}, round=${round}, instance=${event.instanceId})`)
 
-    const rpcUrls = buildMainnetRpcUrlList(this.env)
+    const rpcUrls = buildBackgroundRpcUrlList(this.env)
 
     // Self-register immediately so the concurrency check below (and other
     // instances' checks) can see this instance regardless of how it was

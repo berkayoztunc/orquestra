@@ -4,9 +4,9 @@
  * reduce redundant RPC calls across nodes in the same flow run.
  */
 
-import { Connection } from '@solana/web3.js'
 import type { NodeContext, NodeImplementation } from '../types'
 import { registerNode } from '../node-registry'
+import { createRpcConnection } from '../../utils/rpc-connection'
 
 export type ResolveBlockhashInput = Record<string, never>
 
@@ -20,7 +20,7 @@ export const resolveBlockhashNode: NodeImplementation<ResolveBlockhashInput, Res
   major: 1,
   effect: 'read',
   async run(_input: ResolveBlockhashInput, ctx: NodeContext): Promise<ResolveBlockhashOutput> {
-    const connection = new Connection(ctx.rpcUrl)
+    const connection = createRpcConnection(ctx.rpcUrl)
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash()
     return { blockhash, lastValidBlockHeight }
   },

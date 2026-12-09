@@ -3,7 +3,8 @@ import { fetchIdlWithSource, hasProgramOwnedAnchorIdlAccount, getIdlAccountAddre
 import { identifyProgram, extractInstructionNames, extractAccountNames, toTitleCase } from './ai-categorization'
 import { setCategoryAndAliases } from './search'
 import { generateId } from '../utils/id'
-import { buildMainnetRpcUrlList, getSignaturesForAddress } from '../utils/solana-rpc'
+import { buildBackgroundRpcUrlList, getSignaturesForAddress } from '../utils/solana-rpc'
+import { isRpcRateLimitedError, rpcRetryAfterSec } from '../utils/rpc-guard'
 import { hashIdl } from '../utils/crypto'
 import { deriveIdlProgramName } from '../utils/idl-naming'
 
@@ -502,6 +503,18 @@ async function processOneCandidate(
  *  - No IDL:
  *      mark 'no_idl', set recheck_after = +30 days
  */
+export interface ProcessCandidatesResult {
+  checked: number
+  imported: number
+  aiCallsUsed: number
+  /**
+   * Set when the RPC ran out of quota mid-chunk. Processing stopped and the
+   * unprocessed candidates were left untouched (still pending / due), so the
+   * caller should pause for this many seconds instead of moving on.
+   */
+  rpcRateLimitedRetryAfterSec?: number
+}
+
 export async function processCandidates(
   db: D1Database,
   rpcUrls: string[],
@@ -519,7 +532,7 @@ export async function processCandidates(
     sweepBefore?: string
   },
   heliusApiKey?: string,
-): Promise<{ checked: number; imported: number; aiCallsUsed: number }> {
+): Promise<ProcessCandidatesResult> {
   // Pending candidates + stale no_idl entries due for recheck
   const { results: pending } = await db
     .prepare(
@@ -566,13 +579,15 @@ export async function processCandidates(
   let checked = 0
   let imported = 0
   const aiUsedRef = { value: 0 }
+  let rpcRateLimitedRetryAfterSec: number | undefined
 
   let nextIndex = 0
   const workerCount = Math.min(CANDIDATE_CONCURRENCY, uniqueProgramIds.length)
   const workers = Array.from({ length: workerCount }, () => (async () => {
     while (true) {
-      // Stop early if wall-clock limit is close
+      // Stop early if wall-clock limit is close, or once the RPC is out of quota
       if (Date.now() - wallStart > MAX_RUNTIME_MS) break
+      if (rpcRateLimitedRetryAfterSec !== undefined) break
 
       const idx = nextIndex
       nextIndex += 1
@@ -584,6 +599,12 @@ export async function processCandidates(
         checked += result.checked
         imported += result.imported
       } catch (err) {
+        // Out of RPC quota says nothing about this program: leave its row as it
+        // is (no attempt counted, no no_idl/failed mark) and stop the chunk.
+        if (isRpcRateLimitedError(err)) {
+          rpcRateLimitedRetryAfterSec = Math.max(rpcRateLimitedRetryAfterSec ?? 0, rpcRetryAfterSec(err))
+          break
+        }
         console.error(`[idl-sync] Candidate processing failed for ${programId}:`, err)
         // Requeue with an attempt counter; after MAX_CANDIDATE_ATTEMPTS the
         // candidate dead-letters to 'failed' so it stops burning RPC calls.
@@ -605,7 +626,10 @@ export async function processCandidates(
 
   await Promise.all(workers)
 
-  return { checked, imported, aiCallsUsed: aiUsedRef.value }
+  if (rpcRateLimitedRetryAfterSec !== undefined) {
+    console.warn(`[idl-sync] RPC rate limited — candidate chunk stopped after ${checked} checked`)
+  }
+  return { checked, imported, aiCallsUsed: aiUsedRef.value, rpcRateLimitedRetryAfterSec }
 }
 
 // ── Public entry points ───────────────────────────────────────────────────────
@@ -626,7 +650,7 @@ export async function syncProjectBatch(
   env: SyncEnv,
   projects: ProjectRow[],
 ): Promise<SyncBatchResult> {
-  const rpcUrls = buildMainnetRpcUrlList(env)
+  const rpcUrls = buildBackgroundRpcUrlList(env)
   let updated = 0, unchanged = 0, skipped = 0, errors = 0, categorized = 0, aiCallCount = 0
 
   const results = await Promise.allSettled(

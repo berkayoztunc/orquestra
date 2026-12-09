@@ -1,6 +1,6 @@
 import { WorkflowEntrypoint, WorkflowStep, WorkflowEvent } from 'cloudflare:workers'
 import { fetchIdlWithSource, hasProgramOwnedAnchorIdlAccount } from '../services/idl-fetcher'
-import { buildMainnetRpcUrlList } from '../utils/solana-rpc'
+import { buildBackgroundRpcUrlList } from '../utils/solana-rpc'
 import { identifyProgram, extractInstructionNames, extractAccountNames, toTitleCase } from '../services/ai-categorization'
 import { setCategoryAndAliases } from '../services/search'
 import { generateId } from '../utils/id'
@@ -117,7 +117,7 @@ export class VerifiedIdlImportWorkflow extends WorkflowEntrypoint<Env, Params> {
     const idlBatchCount = Math.ceil(targets.length / IDL_BATCH)
     console.log(`${TAG} [3] Importing IDL for ${targets.length} programs — ${idlBatchCount} batches × ${IDL_BATCH}, ${RPC_THROTTLE_MS}ms throttle`)
 
-    const rpcUrls = buildMainnetRpcUrlList(this.env as any)
+    const rpcUrls = buildBackgroundRpcUrlList(this.env as any)
     let imported = 0
     let noIdl = 0
 

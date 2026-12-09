@@ -12,6 +12,7 @@ import { recordFlowRun } from '../services/flow-runs'
 import { listFlows, getFlowMetadata } from '../services/flow-catalog'
 import { cachePlan, estimateFlow } from '../services/flow-estimator'
 import { TxOptionError, validateTxOptions, isTxV1Disabled } from '../services/tx-v1'
+import { rpcErrorResponse } from '../middleware/error-handler'
 
 registerAllNodes()
 
@@ -84,6 +85,8 @@ app.get('/', async (c) => {
     })
     return c.json({ ok: true, flows })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return systemErrorResponse(c, 'GET /flows', err)
   }
 })
@@ -98,6 +101,8 @@ app.get('/:slug', async (c) => {
     }
     return c.json({ ok: true, ...flow })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return systemErrorResponse(c, `GET /flows/${slug}`, err)
   }
 })
@@ -165,6 +170,8 @@ app.post('/', ingestKeyMiddleware, async (c) => {
 
     return c.json({ ok: true, ...result })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return systemErrorResponse(c, 'POST /flows', err)
   }
 })
@@ -205,6 +212,23 @@ app.post('/:slug/estimate', async (c) => {
       ),
     )
 
+    if (!result.ok && result.error.code === 'RPC_RATE_LIMITED') {
+      const retryAfter = result.error.retryAfterSec ?? 30
+      c.header('Retry-After', String(retryAfter))
+      return c.json(
+        {
+          ok: false,
+          watermark: 'estimate',
+          kind: 'rpc_rate_limited',
+          code: 'RPC_RATE_LIMITED',
+          reason: 'Solana RPC rate limit reached. Please retry shortly.',
+          retryAfter,
+          nodeId: result.error.nodeId ?? null,
+        },
+        503,
+      )
+    }
+
     if (!result.ok) {
       return c.json(
         {
@@ -221,6 +245,8 @@ app.post('/:slug/estimate', async (c) => {
 
     return c.json({ ok: true, watermark: 'estimate', outputs: result.nodeOutputs })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return systemErrorResponse(c, `POST /flows/${slug}/estimate`, err)
   }
 })

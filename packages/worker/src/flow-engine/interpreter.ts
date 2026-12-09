@@ -12,10 +12,15 @@ import { looksLikeExpression, parseExpression, evaluateExpression } from './expr
 import { getNode } from './node-registry'
 import type { NodeContext } from './types'
 import type { FlowPlan, PlanNode } from './compiler'
+import { isRpcRateLimitedError, rpcRetryAfterSec } from '../utils/rpc-guard'
 
 export interface RunError {
   nodeId?: string
   message: string
+  /** Set when the node failed because the Solana RPC is out of quota (HTTP 429). */
+  code?: 'RPC_RATE_LIMITED'
+  /** Seconds to wait before retrying, with `code: 'RPC_RATE_LIMITED'`. */
+  retryAfterSec?: number
 }
 
 export interface RunCallCounts {
@@ -36,6 +41,7 @@ interface RunState {
 /** Tags a thrown error with the id of the node that produced it. */
 class NodeRunError extends Error {
   nodeId: string
+  rpcRetryAfterSec?: number
   constructor(nodeId: string, cause: unknown) {
     const message =
       cause instanceof Error
@@ -43,6 +49,7 @@ class NodeRunError extends Error {
         : String((cause as { message?: unknown } | null | undefined)?.message ?? cause)
     super(message)
     this.nodeId = nodeId
+    if (isRpcRateLimitedError(cause)) this.rpcRetryAfterSec = rpcRetryAfterSec(cause)
   }
 }
 
@@ -231,7 +238,12 @@ export async function run(
       }
     } catch (err) {
       if (err instanceof NodeRunError) {
-        return { ok: false, error: { nodeId: err.nodeId, message: err.message }, nodeOutputs, rpcCalls: rpcCallCount, externalCalls: externalCallCount }
+        const error: RunError = { nodeId: err.nodeId, message: err.message }
+        if (err.rpcRetryAfterSec !== undefined) {
+          error.code = 'RPC_RATE_LIMITED'
+          error.retryAfterSec = err.rpcRetryAfterSec
+        }
+        return { ok: false, error, nodeOutputs, rpcCalls: rpcCallCount, externalCalls: externalCallCount }
       }
       const message = err instanceof Error ? err.message : String(err)
       return { ok: false, error: { message }, nodeOutputs, rpcCalls: rpcCallCount, externalCalls: externalCallCount }

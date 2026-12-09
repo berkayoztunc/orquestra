@@ -27,6 +27,7 @@ export { FlowAuthorAgent } from './agents/flow-author-agent'
 // Middleware
 import { errorHandler } from './middleware/error-handler'
 import { apiRateLimit } from './middleware/rate-limit'
+import { enforceMcpRateLimit, type RateLimitBinding } from './middleware/mcp-rate-limit'
 import { requestLogger } from './middleware/request-logger'
 import { statsCache, projectListCache, idlReadCache } from './middleware/cache'
 import { performanceMonitor, compressionHeaders } from './middleware/performance'
@@ -85,7 +86,22 @@ type Env = {
     TELEGRAM_BOT_TOKEN?: string
     TELEGRAM_CHAT_ID?: string
     TELEGRAM_WEBHOOK_SECRET?: string
+    /** Per-IP tool-call limit for /mcp and /flow/mcp (wrangler.toml [[ratelimits]]). */
+    MCP_RATE_LIMITER?: RateLimitBinding
+    /** Dedicated RPC for background jobs — see buildBackgroundRpcUrlList(). */
+    SOLANA_BACKGROUND_RPC_URL?: string
+    SOLANA_BACKGROUND_FALLBACK_RPC_URLS?: string
   }
+}
+
+async function withMcpRateLimit(
+  request: Request,
+  env: Env['Bindings'],
+  endpoint: 'mcp' | 'flow-mcp',
+  handle: () => Promise<Response>,
+): Promise<Response> {
+  const limited = await enforceMcpRateLimit(request, env.MCP_RATE_LIMITER, endpoint)
+  return limited ?? handle()
 }
 
 const app = new Hono<Env>()
@@ -153,10 +169,10 @@ export default {
   fetch(request: Request, env: Env['Bindings'], ctx: ExecutionContext): Response | Promise<Response> {
     const url = new URL(request.url)
     if (url.pathname === '/flow/mcp' || url.pathname.startsWith('/flow/mcp/')) {
-      return handleFlowMcpRequest(request, env as any, ctx)
+      return withMcpRateLimit(request, env, 'flow-mcp', () => handleFlowMcpRequest(request, env as any, ctx))
     }
     if (url.pathname === '/mcp' || url.pathname.startsWith('/mcp/')) {
-      return handleMcpRequest(request, env as any, ctx)
+      return withMcpRateLimit(request, env, 'mcp', () => handleMcpRequest(request, env as any, ctx))
     }
     return app.fetch(request, env, ctx)
   },

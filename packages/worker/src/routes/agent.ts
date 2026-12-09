@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { D1Database, KVNamespace } from '@cloudflare/workers-types'
 import { runTxAgent } from '../services/tx-agent'
 import type { TxAgentRequest } from '../services/tx-agent'
+import { rpcErrorResponse } from '../middleware/error-handler'
 
 type Env = {
   Variables: Record<string, unknown>
@@ -35,6 +36,8 @@ app.post('/tx', async (c) => {
     const response = await runTxAgent(c.env, validation.request)
     return c.json(response)
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({
       status: 'failed',
       message: 'The transaction agent hit an internal error before it could finish this turn.',

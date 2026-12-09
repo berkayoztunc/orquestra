@@ -13,7 +13,7 @@ import { getInstruction, resolveType, getDefinedTypeName, lookupType, normalizeA
 import type { ResolvedCluster } from '../utils/solana-rpc'
 import { rpcFetch, RPC_TIMEOUTS } from '../utils/solana-rpc'
 import { MemoCache } from '../utils/memo-cache'
-import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction, Connection, type AddressLookupTableAccount } from '@solana/web3.js'
+import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount } from '@solana/web3.js'
 // Flow Engine (Orquestra Flow Engine / OFE) instruction shape — authored by the flow-engine
 // module in a parallel workstream. Only the type is consumed here; composeTransaction() below
 // is additive and does not touch the legacy single-instruction buildTransaction() path above.
@@ -31,6 +31,8 @@ import {
   LEGACY_MAX_TX_BYTES,
   V1_MAX_TX_BYTES,
 } from './tx-v1'
+import { createRpcConnection } from '../utils/rpc-connection'
+import { isRpcRateLimitedError } from '../utils/rpc-guard'
 
 export type RiskLevel = 'low' | 'medium' | 'high'
 
@@ -1186,7 +1188,7 @@ export async function fetchLookupTables(
   addresses: string[],
   rpcUrl: string,
 ): Promise<{ tables: AddressLookupTableAccount[]; missing: string[] }> {
-  const connection = new Connection(rpcUrl)
+  const connection = createRpcConnection(rpcUrl)
   const tables: AddressLookupTableAccount[] = []
   const missing: string[] = []
 
@@ -1199,7 +1201,9 @@ export async function fetchLookupTables(
         } else {
           missing.push(address)
         }
-      } catch {
+      } catch (err) {
+        // A drained RPC quota is not a missing table — let it surface as RPC_RATE_LIMITED.
+        if (isRpcRateLimitedError(err)) throw err
         missing.push(address)
       }
     }),

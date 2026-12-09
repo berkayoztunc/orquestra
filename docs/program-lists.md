@@ -2,7 +2,7 @@ My Program Lists let you save a hand-picked set of Solana programs and give your
 
 ## What are program lists
 
-A program list is a named collection of programs from the Orquestra registry. You manage your lists on the [My Lists](/lists) page (sign in with GitHub first).
+A program list is a named collection of programs from the Orquestra registry. You manage your lists on the [My Lists](https://orquestra.dev/lists) page (sign in with GitHub first).
 
 - You can have any number of lists, for example "DeFi swaps", "My staking stack" or "Production only".
 - Your first list is created as the **default** list. The **Save** button on any program page adds that program to it.
@@ -22,7 +22,7 @@ The public registry holds thousands of programs, and most agent tasks only need 
 
 ## Create a list
 
-1. Open [My Lists](/lists) and choose **New List**.
+1. Open [My Lists](https://orquestra.dev/lists) and choose **New List**.
 2. Enter a name (up to 100 characters) and an optional description.
 3. Orquestra generates the scope key automatically. The first list you create becomes your default list.
 
@@ -43,7 +43,7 @@ Rules to know:
 
 ## Use the scope key with MCP
 
-Copy the scope key (`sk_…`) from the list on [My Lists](/lists), then send it as the `X-Scope-Key` header in your MCP client config.
+Copy the scope key (`sk_…`) from the list on [My Lists](https://orquestra.dev/lists), then send it as the `X-Scope-Key` header in your MCP client config.
 
 **Claude Code / Cursor:**
 
@@ -80,7 +80,7 @@ Copy the scope key (`sk_…`) from the list on [My Lists](/lists), then send it 
 
 Now ask your agent something like: "Use orquestra to list the programs available to me." It will see only the programs in your list.
 
-A scope key never widens what an agent can find. Programs whose IDL was uploaded manually (no on-chain IDL) are hidden from `search_programs` by default, and that applies inside a scoped list too: a manually uploaded program in your list is not returned, and `build_instruction` / `simulate_instruction` refuse it, unless the call passes `secure: false`. Only set `secure: false` when you trust the uploader. See [Manual-IDL programs](/docs/mcp#manual-idl-programs-secure).
+A scope key never widens what an agent can find. Programs whose IDL was uploaded manually (no on-chain IDL) are hidden from `search_programs` by default, and that applies inside a scoped list too: a manually uploaded program in your list is not returned, and `build_instruction` / `simulate_instruction` refuse it, unless the call passes `secure: false`. Only set `secure: false` when you trust the uploader. See [Manual-IDL programs](https://orquestra.dev/docs/mcp#manual-idl-programs-secure).
 
 Behavior with a scope key:
 
@@ -106,7 +106,7 @@ Treat the key like any other configuration secret: keep it out of public reposit
 
 ## Regenerate or revoke a key
 
-On [My Lists](/lists), choose **Regenerate** on a list. The new key is shown right away and the **old key stops working immediately**. Update every MCP client that used it. Regenerating does not change which programs are in the list.
+On [My Lists](https://orquestra.dev/lists), choose **Regenerate** on a list. The new key is shown right away and the **old key stops working immediately**. Update every MCP client that used it. Regenerating does not change which programs are in the list.
 
 To revoke access completely, delete the list.
 

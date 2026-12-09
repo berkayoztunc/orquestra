@@ -1,5 +1,7 @@
 # Automated Daily Scan Pipeline
 
+> **Status:** the scheduled GitHub Actions scan was disabled on 2026-07-19. Daily discovery now runs as `ChainDiscoveryWorkflow` (Cloudflare Workflow, cron `30 1 * * *` in `wrangler.toml`). The GitHub workflow below remains as a manual full-resync fallback (`workflow_dispatch` only).
+
 This document explains how to trigger the daily Solana program scan, what each step does, and how AI generates names and descriptions for auto-imported programs.
 
 ## How Triggering Works
@@ -8,7 +10,7 @@ The pipeline has **two trigger methods**:
 
 ### 1. Automatic — every day at 1am UTC
 
-The workflow runs on a cron schedule defined in [.github/workflows/daily-scan.yml](.github/workflows/daily-scan.yml):
+The workflow runs on a cron schedule defined in [.github/workflows/daily-scan.yml](../.github/workflows/daily-scan.yml):
 
 ```yaml
 on:

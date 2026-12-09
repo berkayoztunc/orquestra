@@ -48,12 +48,6 @@ Remote migrations:
 bun run db:migrate
 ```
 
-Local seed:
-
-```bash
-bun run db:seed
-```
-
 ## Required Bindings
 
 The worker expects:

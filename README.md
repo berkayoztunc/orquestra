@@ -113,7 +113,8 @@ bun run dev             # frontend + worker
 bun run build           # build all packages
 bun run test            # worker tests
 bun run type-check      # TypeScript checks
-bun run lint:fix        # lint and fix
+bun run lint            # ESLint
+bun run knip            # unused files, exports and dependencies
 bun run db:migrate:dev  # local D1 migrations
 bun run db:migrate      # production D1 migrations (remote)
 bun run deploy          # production deploy
@@ -130,7 +131,7 @@ bun run deploy          # production deploy
 
 ## Documentation
 
-Start with [docs/README.md](./docs/README.md). The companion Rust CLI is documented in [docs/user-cli.md](./docs/user-cli.md).
+Start with [docs/README.md](./docs/README.md). The companion Rust CLI is documented in [docs/user-cli.md](./docs/user-cli.md). See [CONTRIBUTING.md](./CONTRIBUTING.md) before opening a pull request.
 
 ## License
 

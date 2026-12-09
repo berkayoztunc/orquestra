@@ -10,15 +10,15 @@
   ],
   "scripts": {
     "install:all": "bun install",
-    "dev": "concurrently \"bun run dev:worker\" \"bun run dev:frontend\"",
-    "dev:worker": "bun --cwd packages/worker run dev",
-    "dev:frontend": "bun --cwd packages/frontend run dev",
-    "build": "bun --cwd packages/shared run build && bun --cwd packages/frontend run build && bun --cwd packages/worker run build",
-    "build:worker": "bun --cwd packages/worker run build",
-    "build:frontend": "bun --cwd packages/frontend run build",
-    "deploy": "bun run build && wrangler deploy --env production && wrangler pages deploy packages/frontend/dist --project-name orquestra-frontend --branch main",
+    "dev": "./dev.sh",
+    "dev:worker": "bun run --cwd packages/worker dev",
+    "dev:frontend": "bun run --cwd packages/frontend dev",
+    "build": "bun run --cwd packages/shared build && bun run --cwd packages/frontend build && bun run --cwd packages/worker build",
+    "build:worker": "bun run --cwd packages/worker build",
+    "build:frontend": "bun run --cwd packages/frontend build",
+    "deploy": "bun run build && wrangler deploy --env production && wrangler pages deploy packages/frontend/dist --project-name orquestra --branch main",
     "deploy:worker": "bun run build:worker && wrangler deploy --env production",
-    "deploy:pages": "bun run build:frontend && wrangler pages deploy packages/frontend/dist --project-name orquestra-frontend",
+    "deploy:pages": "bun run build:frontend && wrangler pages deploy packages/frontend/dist --project-name orquestra --branch main",
     "test": "bun --cwd packages/worker test",
     "cli:scan": "bun run packages/cli/src/index.ts scan",
     "cli:check-idl": "bun run packages/cli/src/index.ts check-idl",
@@ -31,11 +31,9 @@
     "lint:fix": "eslint packages/*/src --ext .ts,.tsx --fix",
     "type-check": "tsc --noEmit -p packages/shared/tsconfig.json && tsc --noEmit -p packages/worker/tsconfig.json && tsc --noEmit -p packages/frontend/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json",
     "format": "prettier --write \"packages/**/src/**/*.(ts|tsx|json|css)\"",
-    "db:migrate": "wrangler d1 migrations apply DB --remote",
+    "db:migrate": "wrangler d1 migrations apply DB --remote --env production",
+    "db:migrate:development": "wrangler d1 migrations apply DB --remote --env development",
     "db:migrate:dev": "wrangler d1 migrations apply DB --local",
-    "db:migrate:018": "wrangler d1 execute DB --remote --file ./migrations/018_program_candidates.sql",
-    "db:migrate:018:dev": "wrangler d1 execute DB --local --file ./migrations/018_program_candidates.sql",
-    "db:seed": "wrangler d1 execute DB --local --file ./seed/dev.sql",
     "db:reset": "wrangler d1 execute DB --local --command \"DROP TABLE IF EXISTS projects_fts; DROP TABLE IF EXISTS program_categories; DROP TABLE IF EXISTS ai_analyses; DROP TABLE IF EXISTS known_addresses; DROP TABLE IF EXISTS project_socials; DROP TABLE IF EXISTS api_keys; DROP TABLE IF EXISTS idl_versions; DROP TABLE IF EXISTS projects; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS d1_migrations;\"",
     "clean": "rm -rf packages/*/dist packages/*/node_modules node_modules"
   },
@@ -51,6 +49,6 @@
   },
   "engines": {
     "node": ">=18.0.0",
-    "bun": ">=9.0.0"
+    "bun": ">=1.1.0"
   }
 }

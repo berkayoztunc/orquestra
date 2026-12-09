@@ -24,7 +24,6 @@ bun run test
 bun run type-check
 bun run lint:fix
 bun run db:migrate:dev
-bun run db:seed
 ```
 
 ## Upload a Program IDL

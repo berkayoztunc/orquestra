@@ -115,7 +115,7 @@ bun run test            # worker tests
 bun run type-check      # TypeScript checks
 bun run lint:fix        # lint and fix
 bun run db:migrate:dev  # local D1 migrations
-bun run db:seed         # local seed data
+bun run db:migrate      # production D1 migrations (remote)
 bun run deploy          # production deploy
 ```
 

@@ -29,6 +29,7 @@
     "cli:analysis": "bun run packages/cli/src/index.ts analysis",
     "lint": "eslint packages/*/src --ext .ts,.tsx",
     "lint:fix": "eslint packages/*/src --ext .ts,.tsx --fix",
+    "knip": "knip",
     "type-check": "tsc --noEmit -p packages/shared/tsconfig.json && tsc --noEmit -p packages/worker/tsconfig.json && tsc --noEmit -p packages/frontend/tsconfig.json && tsc --noEmit -p packages/cli/tsconfig.json",
     "format": "prettier --write \"packages/**/src/**/*.(ts|tsx|json|css)\"",
     "db:migrate": "wrangler d1 migrations apply DB --remote --env production",
@@ -43,6 +44,7 @@
     "@typescript-eslint/parser": "^6.16.0",
     "eslint": "^8.56.0",
     "eslint-plugin-react-hooks": "^4.6.2",
+    "knip": "5",
     "prettier": "^3.1.1",
     "typescript": "^5.3.3",
     "wrangler": "^4.112.0"

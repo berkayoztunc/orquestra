@@ -49,3 +49,6 @@ logs
 .codex
 .cursor
 /output
+# Generated
+*.tsbuildinfo
+graphify-out/

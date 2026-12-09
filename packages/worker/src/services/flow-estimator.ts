@@ -21,7 +21,7 @@ export function cachePlan(plan: FlowPlan): void {
   planCache.set(plan.hash, plan)
 }
 
-export async function compilePlan(fdlJson: string, contentHash: string): Promise<FlowPlan> {
+async function compilePlan(fdlJson: string, contentHash: string): Promise<FlowPlan> {
   const cached = planCache.get(contentHash)
   if (cached) return cached
 

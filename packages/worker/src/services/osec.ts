@@ -5,7 +5,7 @@
 
 import { fetchWithTimeout } from '../utils/solana-rpc'
 
-export const OSEC_URL = 'https://verify.osec.io/verified-programs'
+const OSEC_URL = 'https://verify.osec.io/verified-programs'
 
 export interface OsecFetchOptions {
   baseUrl?: string

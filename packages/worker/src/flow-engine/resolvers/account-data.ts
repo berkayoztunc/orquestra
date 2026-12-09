@@ -27,7 +27,7 @@ export interface ResolveAccountDataOutput {
   data: Record<string, unknown> | null
 }
 
-export const resolveAccountDataNode: NodeImplementation<ResolveAccountDataInput, ResolveAccountDataOutput> = {
+const resolveAccountDataNode: NodeImplementation<ResolveAccountDataInput, ResolveAccountDataOutput> = {
   type: 'resolve.account_data',
   major: 1,
   effect: 'read',

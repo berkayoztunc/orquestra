@@ -11,7 +11,7 @@
 import type { AnchorIDL } from './idl-parser'
 
 /** Deliberately the cheap model: this is a shortlist, not authoring. */
-export const TRIAGE_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+const TRIAGE_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 
 export interface TriagedInstruction {
   name: string

@@ -27,7 +27,7 @@ const defaultKeyFn = (c: Context): string => {
   return ip
 }
 
-export function rateLimiter(opts: RateLimitOptions) {
+function rateLimiter(opts: RateLimitOptions) {
   const { limit, windowSec, prefix = 'rl', keyFn = defaultKeyFn } = opts
 
   return async (c: Context, next: Next) => {

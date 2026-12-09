@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { Plus, X } from 'lucide-react'
 import { useAuthStore } from '../store/auth'
 import { useProjectsStore } from '../store/projects'
-import { useToast } from '../components/Toast'
 import IDLUpload from '../components/IDLUpload'
 import ProjectCard from '../components/ProjectCard'
 
@@ -12,7 +11,6 @@ export default function Dashboard(): JSX.Element {
   const { myProjects, isLoading, loadMyProjects } = useProjectsStore()
   const [showUpload, setShowUpload] = useState(false)
   const navigate = useNavigate()
-  const { showToast } = useToast()
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {

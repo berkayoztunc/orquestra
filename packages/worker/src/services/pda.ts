@@ -356,7 +356,7 @@ function accountStructFields(idl: AnchorIDL, accountName: string): any[] {
  * (`anchor-syn` `IdlSeed::path()`), so `params.inner.id` is a real shape, not a two-part
  * one. Anything that cannot be resolved returns `undefined` rather than a guess.
  */
-export function resolveSeedType(
+function resolveSeedType(
   idl: AnchorIDL,
   ix: AnchorInstruction,
   seed: RawSeed,

@@ -105,7 +105,7 @@ export function detectIDLFormat(raw: unknown): IDLStandard {
 /**
  * Validate a Codama IDL structure.
  */
-export function validateCodamaIDL(raw: unknown): ValidationResult {
+function validateCodamaIDL(raw: unknown): ValidationResult {
   const errors: string[] = []
   const warnings: string[] = []
 
@@ -160,7 +160,7 @@ export function validateCodamaIDL(raw: unknown): ValidationResult {
 /**
  * Parse a Codama IDL into a ParsedIDL.
  */
-export function parseCodamaIDL(raw: CodamaIDL): ParsedIDL {
+function parseCodamaIDL(raw: CodamaIDL): ParsedIDL {
   const program = raw.program
   return {
     idl: raw as unknown as AnchorIDL,   // stored raw, cast for ParsedIDL compat
@@ -443,7 +443,7 @@ export function getIDLProgramName(idlJson: unknown): string | null {
   return readStringField(metadata, 'name') || readStringField(idl, 'name')
 }
 
-export function getIDLProgramVersion(idlJson: unknown): string | null {
+function getIDLProgramVersion(idlJson: unknown): string | null {
   const idl = toRecord(idlJson)
   if (!idl) return null
   const metadata = toRecord(idl.metadata)

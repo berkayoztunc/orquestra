@@ -1,4 +1,4 @@
-import { useEffect, useState, createContext, useContext, useCallback, useRef } from 'react'
+import { useEffect, useState, createContext, useContext, useCallback } from 'react'
 
 type ToastType = 'success' | 'error' | 'info'
 
@@ -35,7 +35,6 @@ export function useToast() {
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
-  const toastRefs = useRef<((message: string, type: ToastType) => void)[]>([])
 
   const showToast = useCallback((message: string, type: ToastType = 'info') => {
     const id = Math.random().toString(36).slice(2)

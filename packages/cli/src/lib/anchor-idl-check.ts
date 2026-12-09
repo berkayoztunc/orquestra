@@ -19,8 +19,6 @@ import { promisify } from 'node:util'
 
 const inflateAsync = promisify(inflate)
 
-/** Base58 alphabet for encoding */
-const ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 
 export interface IdlCheckResult {
   programId: string
@@ -56,22 +54,6 @@ async function decodeIdlFromAccountData(base64Data: string): Promise<Record<stri
   }
 }
 
-/**
- * Derive the Anchor IDL account address for a given program.
- * PDA = findProgramAddress(["anchor:idl", programId], programId)
- */
-function deriveIdlAddress(programIdBase58: string): string {
-  // We'll use @solana/web3.js PublicKey for PDA derivation
-  // but to avoid heavy deps, we do it via the RPC client approach:
-  // Actually, we need crypto for PDA derivation. Let's use a lightweight approach.
-  // Since we're running in Bun, we can use the full PublicKey.
-  // We'll defer to the batch checker which uses getAccountInfo directly
-  // on the well-known IDL address.
-  //
-  // For now, we produce the address string and let the caller use it.
-  // The actual derivation happens in checkIdlBatch using web3.js.
-  throw new Error('Use checkIdlBatch which handles PDA derivation internally')
-}
 
 /**
  * Check a batch of programs for on-chain Anchor IDL.
@@ -81,7 +63,7 @@ function deriveIdlAddress(programIdBase58: string): string {
  * @param fast  When true: only checks new-style PDA (halves RPC calls) and skips
  *              IDL data decoding — much faster, sets idlData to null on hits.
  */
-export async function checkIdlBatch(
+async function checkIdlBatch(
   rpc: RpcClient,
   programIds: string[],
   concurrency: number = 10,

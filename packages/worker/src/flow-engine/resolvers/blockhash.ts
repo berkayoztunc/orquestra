@@ -15,7 +15,7 @@ export interface ResolveBlockhashOutput {
   lastValidBlockHeight: number
 }
 
-export const resolveBlockhashNode: NodeImplementation<ResolveBlockhashInput, ResolveBlockhashOutput> = {
+const resolveBlockhashNode: NodeImplementation<ResolveBlockhashInput, ResolveBlockhashOutput> = {
   type: 'resolve.blockhash',
   major: 1,
   effect: 'read',

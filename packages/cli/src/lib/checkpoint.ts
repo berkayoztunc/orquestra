@@ -3,7 +3,7 @@
  * Saves progress to a JSON file so long-running scans can be resumed.
  */
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { dirname } from 'node:path'
 
 export interface CheckpointData {
@@ -113,7 +113,6 @@ export class Checkpoint {
   /** Delete checkpoint file (call when task completes) */
   clear(): void {
     if (existsSync(this.filePath)) {
-      const { unlinkSync } = require('node:fs')
       unlinkSync(this.filePath)
     }
   }

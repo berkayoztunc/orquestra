@@ -4,7 +4,6 @@ import { ArrowLeftRight, ArrowUpRight, Activity, BadgeCheck, Calendar, CheckCirc
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useProjectsStore } from '../store/projects'
-import { useAuthStore } from '../store/auth'
 import { useToast } from '../components/Toast'
 import AddToListButton from '../components/AddToListButton'
 import {
@@ -45,7 +44,6 @@ type Tab = 'instructions' | 'accounts' | 'errors' | 'events' | 'pda' | 'live' | 
 export default function ProjectDetail(): JSX.Element {
   const { programId } = useParams<{ programId: string }>()
   const { selectedProject, loadProjectByProgramId, isLoading, error } = useProjectsStore()
-  const { user } = useAuthStore()
   const { showToast } = useToast()
 
   const [activeTab, setActiveTab] = useState<Tab>('instructions')
@@ -207,10 +205,11 @@ export default function ProjectDetail(): JSX.Element {
               setAIAnalysis(analysisData.analysis)
             }
             break
-          case 'addresses':
+          case 'addresses': {
             const addrData = await listKnownAddresses(projectId)
             setKnownAddresses(addrData)
             break
+          }
           case 'pda':
             if (!pdaData) {
               const data = await listPdaAccounts(projectId)

@@ -1,6 +1,6 @@
 import { parseIDL, normalizeAccountMeta } from './idl-parser'
 
-export const DEFAULT_AI_ANALYSIS_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+const DEFAULT_AI_ANALYSIS_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 
 export interface AIAnalysisResult {
   id: string

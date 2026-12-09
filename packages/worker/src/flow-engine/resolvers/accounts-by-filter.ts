@@ -36,7 +36,7 @@ function inferCluster(rpcUrl: string): 'mainnet-beta' | 'devnet' | 'testnet' {
   return 'mainnet-beta'
 }
 
-export const resolveAccountsByFilterNode: NodeImplementation<ResolveAccountsByFilterInput, ResolveAccountsByFilterOutput> = {
+const resolveAccountsByFilterNode: NodeImplementation<ResolveAccountsByFilterInput, ResolveAccountsByFilterOutput> = {
   type: 'resolve.accounts_by_filter',
   major: 1,
   effect: 'read',

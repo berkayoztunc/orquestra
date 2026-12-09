@@ -2,7 +2,6 @@ import axios from 'axios'
 import type { CustomApiEndpointInput } from '@shared/types'
 
 const API_BASE = import.meta.env.VITE_API_URL || 'https://api.orquestra.dev/api'
-const AUTH_BASE = import.meta.env.VITE_AUTH_URL || '/auth'
 
 const api = axios.create({
   baseURL: API_BASE,
@@ -140,21 +139,12 @@ export async function uploadIDL(data: {
   return res.data
 }
 
-export async function getIDL(projectId: string, version?: number) {
-  const params = version ? { version } : {}
-  const res = await api.get(`/idl/${projectId}`, { params })
-  return res.data
-}
 
 export async function updateIDL(projectId: string, data: { idl: any; cpiMd?: string }) {
   const res = await api.put(`/idl/${projectId}`, data)
   return res.data
 }
 
-export async function getIDLVersions(projectId: string) {
-  const res = await api.get(`/idl/${projectId}/versions`)
-  return res.data.versions
-}
 
 // ─── Instructions & Transactions ─────────────────────
 
@@ -163,10 +153,6 @@ export async function listInstructions(projectId: string) {
   return res.data
 }
 
-export async function getInstruction(projectId: string, name: string) {
-  const res = await api.get(`/${projectId}/instructions/${name}`)
-  return res.data
-}
 
 export async function buildTransaction(
   projectId: string,
@@ -187,79 +173,6 @@ export async function buildTransaction(
   return res.data
 }
 
-// ─── AI Transaction Agent ─────────────────────────────
-
-export type TxAgentNetwork = 'mainnet-beta' | 'devnet' | 'testnet'
-
-export interface TxAgentState {
-  projectId?: string
-  programId?: string
-  query?: string
-  instruction?: string
-  network?: TxAgentNetwork
-  feePayer?: string
-  accounts?: Record<string, string>
-  args?: Record<string, unknown>
-  projectCandidates?: Array<{
-    projectId: string
-    name: string
-    programId: string
-    description?: string | null
-  }>
-}
-
-export interface TxAgentMissingField {
-  kind: 'project' | 'instruction' | 'feePayer' | 'account' | 'arg'
-  name: string
-  type?: string
-  reason: string
-}
-
-export interface TxAgentResponse {
-  status: 'needs_input' | 'simulated' | 'failed'
-  message: string
-  state: TxAgentState
-  missingFields: TxAgentMissingField[]
-  candidates?: Array<{
-    projectId: string
-    name: string
-    programId: string
-    description?: string | null
-  }>
-  instructionSchema?: {
-    name: string
-    accounts: Array<{ name: string; isSigner: boolean; isWritable: boolean; isOptional: boolean }>
-    args: Array<{ name: string; type: string }>
-  }
-  build?: {
-    serializedTransaction: string
-    transaction: string
-    encoding: 'base58' | 'base64'
-    wireFormat: string
-    network: string
-    rpcUrlHost: string
-    recentBlockhash: string
-    lastValidBlockHeight?: number
-    riskLevel: 'low' | 'medium' | 'high'
-    riskReasons: string[]
-    estimatedFee: number
-    accounts: Array<{ name: string; pubkey: string; isSigner: boolean; isWritable: boolean }>
-    instruction: { name: string; programId: string; data: string }
-  }
-  simulation?: {
-    success: boolean
-    err: unknown | null
-    logs: string[] | null
-    decodedError: { code: number; name: string; msg: string } | null
-  }
-  error?: string
-}
-
-export async function runTxAgent(data: { message: string; state?: TxAgentState }) {
-  const res = await api.post('/agent/tx', data)
-  return res.data as TxAgentResponse
-}
-
 // ─── Accounts / Errors / Events / Types ──────────────
 
 export async function getAccounts(projectId: string) {
@@ -277,10 +190,6 @@ export async function getEvents(projectId: string) {
   return res.data
 }
 
-export async function getTypes(projectId: string) {
-  const res = await api.get(`/${projectId}/types`)
-  return res.data
-}
 
 // ─── Documentation ───────────────────────────────────
 
@@ -359,10 +268,6 @@ export async function addKnownAddress(projectId: string, data: { label: string; 
   return res.data
 }
 
-export async function updateKnownAddress(projectId: string, addressId: string, data: { label?: string; address?: string; description?: string }) {
-  const res = await api.put(`/${projectId}/addresses/${addressId}`, data)
-  return res.data
-}
 
 export async function deleteKnownAddress(projectId: string, addressId: string) {
   const res = await api.delete(`/${projectId}/addresses/${addressId}`)
@@ -415,10 +320,6 @@ export async function deleteAPIKey(projectId: string, keyId: string) {
   return res.data
 }
 
-export async function rotateAPIKey(projectId: string, keyId: string) {
-  const res = await api.post(`/projects/${projectId}/keys/${keyId}/rotate`)
-  return res.data
-}
 
 // ─── PDA Derivation ──────────────────────────────────
 
@@ -710,10 +611,6 @@ export async function getDiscoveryFeed(params?: {
   return res.data
 }
 
-export async function triggerSync(): Promise<{ triggered: boolean; message: string }> {
-  const res = await api.post('/admin/sync/trigger')
-  return res.data
-}
 
 export interface CandidateStats {
   total: number
@@ -736,19 +633,6 @@ export interface ScanMetadata {
 
 export async function getScanMetadata(): Promise<{ metadata: ScanMetadata | null }> {
   const res = await api.get('/admin/sync/scan-metadata')
-  return res.data
-}
-
-export interface VerifiedBuildMetadata {
-  total_programs: number
-  verified_programs: number
-  verification_errors: number
-  source: string
-  scanned_at: string
-}
-
-export async function getVerifiedBuildMetadata(): Promise<{ metadata: VerifiedBuildMetadata | null }> {
-  const res = await api.get('/admin/sync/verified-build-metadata')
   return res.data
 }
 
@@ -786,15 +670,7 @@ export async function getPipelineHealth(fresh = false): Promise<PipelineHealth> 
   return res.data
 }
 
-export async function remediatePipeline(): Promise<PipelineHealth> {
-  const res = await api.post('/admin/sync/remediate')
-  return res.data
-}
 
-export async function triggerImport(mode: 'import' | 'full-sweep' = 'import'): Promise<{ triggered: boolean; instanceId?: string; reason?: string }> {
-  const res = await api.post('/admin/sync/trigger-import', { mode })
-  return res.data
-}
 
 export interface ProgramMetrics {
   program_id: string
@@ -871,5 +747,3 @@ export async function runFlowEstimate(
       : { ok: false, reason: typeof res.data?.error === 'string' ? res.data.error : `Request failed (${res.status})` }
   return { status: res.status, ms: Math.round(performance.now() - t0), data }
 }
-
-export default api

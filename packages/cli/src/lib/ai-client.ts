@@ -36,7 +36,7 @@ export interface AIResult {
  * Build a compact IDL summary for the AI prompt.
  * We don't send the full IDL to avoid blowing the token limit.
  */
-export function buildIDLSummary(idl: Record<string, any>, programId: string): IDLSummary {
+function buildIDLSummary(idl: Record<string, any>, programId: string): IDLSummary {
   const programName: string =
     (typeof idl.name === 'string' ? idl.name : null) ||
     (idl.metadata && typeof idl.metadata.name === 'string' ? idl.metadata.name : null) ||

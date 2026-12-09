@@ -31,7 +31,7 @@ export interface SystemTransferOutput {
   instruction: FlowInstruction
 }
 
-export const systemTransferNode: NodeImplementation<SystemTransferInput, SystemTransferOutput> = {
+const systemTransferNode: NodeImplementation<SystemTransferInput, SystemTransferOutput> = {
   type: 'solana.system_transfer',
   major: 1,
   effect: 'pure',
@@ -70,7 +70,7 @@ export interface SyncNativeOutput {
 
 const SYNC_NATIVE_DISCRIMINATOR = 17 // SPL Token `SyncNative` instruction index — single byte, no args, stable across SPL Token and Token-2022.
 
-export const syncNativeNode: NodeImplementation<SyncNativeInput, SyncNativeOutput> = {
+const syncNativeNode: NodeImplementation<SyncNativeInput, SyncNativeOutput> = {
   type: 'solana.sync_native',
   major: 1,
   effect: 'pure',

@@ -45,12 +45,6 @@ const MAX_RUNTIME_MS = 12 * 60 * 1000 // 12 minutes
  */
 const PROGRAM_TIMEOUT_MS = 8_000 // 8 seconds
 
-/**
- * Number of concurrent RPC calls per batch.
- * 20 is safe with a paid RPC endpoint (Helius, QuickNode, etc.).
- * Lower this to 5 if using a public RPC to avoid rate limiting.
- */
-const CONCURRENCY = 20
 
 /** Maximum AI categorization calls per sync run to avoid quota exhaustion */
 const MAX_AI_PER_RUN = 300

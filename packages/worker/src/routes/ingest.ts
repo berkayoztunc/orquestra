@@ -12,9 +12,6 @@ function getCurrentTimestamp(): string {
   return new Date().toISOString()
 }
 
-function slugify(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, '-').replace(/[^\w-]/g, '').replace(/-+/g, '-')
-}
 
 async function upsertProjectByProgramId(
   db: any,
@@ -143,7 +140,7 @@ app.post('/idl', ingestKeyMiddleware, async (c) => {
     let programDescription = body.programDescription || body.aiDescription || ''
 
     // ── 1. Find or create project ──────────────────────────────────
-    let project = await db
+    const project = await db
       .prepare('SELECT id, name FROM projects WHERE program_id = ? LIMIT 1')
       .bind(body.programId)
       .first()
@@ -178,7 +175,6 @@ app.post('/idl', ingestKeyMiddleware, async (c) => {
       }
 
       const proposedProjectId = generateId()
-      const slug = slugify(programName)
       const upserted = await upsertProjectByProgramId(db, {
         projectId: proposedProjectId,
         programId: body.programId,

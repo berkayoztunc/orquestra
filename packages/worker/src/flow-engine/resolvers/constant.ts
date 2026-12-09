@@ -24,7 +24,7 @@ interface ProtocolDescriptorRow {
   descriptor_json: string
 }
 
-export const resolveConstantNode: NodeImplementation<ResolveConstantInput, ResolveConstantOutput> = {
+const resolveConstantNode: NodeImplementation<ResolveConstantInput, ResolveConstantOutput> = {
   type: 'resolve.constant',
   major: 1,
   effect: 'pure',

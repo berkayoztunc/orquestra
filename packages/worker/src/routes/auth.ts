@@ -1,5 +1,5 @@
 import { Hono } from 'hono'
-import { generateJWT, verifyJWT } from '../services/jwt'
+import { generateJWT } from '../services/jwt'
 import { authMiddleware } from '../middleware/auth'
 import { authRateLimit } from '../middleware/rate-limit'
 import { generateId } from '../utils/id'

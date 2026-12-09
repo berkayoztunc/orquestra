@@ -1,4 +1,4 @@
-import type { AnchorHTMLAttributes, ButtonHTMLAttributes } from 'react'
+import type { ButtonHTMLAttributes } from 'react'
 import { cn } from './cn'
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost'
@@ -46,11 +46,4 @@ export function Button({ variant = 'primary', size = 'md', className, type = 'bu
   return <button type={type} className={buttonClassName({ variant, size, className })} {...props} />
 }
 
-type AnchorButtonProps = AnchorHTMLAttributes<HTMLAnchorElement> & {
-  variant?: ButtonVariant
-  size?: ButtonSize
-}
 
-export function AnchorButton({ variant = 'primary', size = 'md', className, ...props }: AnchorButtonProps): JSX.Element {
-  return <a className={buttonClassName({ variant, size, className })} {...props} />
-}

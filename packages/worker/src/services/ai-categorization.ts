@@ -70,7 +70,7 @@ function buildProgramContext(input: CategorizationInput): string {
  * Call Cloudflare Workers AI to categorize a Solana program.
  * Falls back to { category: 'other', tags: [], aliases: [] } on any error.
  */
-export async function categorizeProgramWithAI(
+async function categorizeProgramWithAI(
   ai: Ai,
   input: CategorizationInput,
 ): Promise<CategorizationResult> {

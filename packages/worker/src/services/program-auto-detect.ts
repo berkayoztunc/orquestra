@@ -18,7 +18,7 @@ export interface KnownProgram {
  * Known Solana programs with categories and aliases
  * Used for auto-detection when projects are created
  */
-export const KNOWN_PROGRAMS: Record<string, KnownProgram> = {
+const KNOWN_PROGRAMS: Record<string, KnownProgram> = {
   pumpfun: {
     name: 'Pump.fun',
     aliases: ['pump', 'pump.fun', 'pumpfun', 'pump fun'],
@@ -124,11 +124,11 @@ export const KNOWN_PROGRAMS: Record<string, KnownProgram> = {
  * @param projectName - Name of the project (e.g., "Raydium", "pump.fun")
  * @returns Matching KnownProgram or null
  */
-export function detectKnownProgram(projectName: string): KnownProgram | null {
+function detectKnownProgram(projectName: string): KnownProgram | null {
   const lowerName = projectName.toLowerCase().trim()
 
   // Check all known programs
-  for (const [key, program] of Object.entries(KNOWN_PROGRAMS)) {
+  for (const [, program] of Object.entries(KNOWN_PROGRAMS)) {
     // Check exact name match
     if (program.name.toLowerCase() === lowerName) {
       return program

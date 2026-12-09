@@ -18,7 +18,7 @@ export interface LogicAssertOutput {
   ok: true
 }
 
-export const logicAssertNode: NodeImplementation<LogicAssertInput, LogicAssertOutput> = {
+const logicAssertNode: NodeImplementation<LogicAssertInput, LogicAssertOutput> = {
   type: 'logic.assert',
   major: 1,
   effect: 'pure',

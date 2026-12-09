@@ -92,7 +92,7 @@ function encodeSeedEntry(entry: PdaSeedEntry): Uint8Array {
   }
 }
 
-export const resolvePdaNode: NodeImplementation<ResolvePdaInput, ResolvePdaOutput> = {
+const resolvePdaNode: NodeImplementation<ResolvePdaInput, ResolvePdaOutput> = {
   type: 'resolve.pda',
   major: 1,
   effect: 'pure',
@@ -133,7 +133,7 @@ export interface ResolveAtaOutput {
   tokenProgram: string
 }
 
-export const resolveAtaNode: NodeImplementation<ResolveAtaInput, ResolveAtaOutput> = {
+const resolveAtaNode: NodeImplementation<ResolveAtaInput, ResolveAtaOutput> = {
   type: 'resolve.ata',
   major: 1,
   effect: 'read',

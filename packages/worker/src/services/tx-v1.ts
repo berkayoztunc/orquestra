@@ -17,14 +17,14 @@
  */
 
 export type TxVersion = 'legacy' | 'v0' | 'v1'
-export const TX_VERSIONS: readonly TxVersion[] = ['legacy', 'v0', 'v1']
+const TX_VERSIONS: readonly TxVersion[] = ['legacy', 'v0', 'v1']
 
 /** SIMD-0385 "Transaction Constraints" table. */
 export const V1_MAX_TX_BYTES = 4096
-export const V1_MAX_ACCOUNTS = 64
-export const V1_MAX_INSTRUCTIONS = 64
-export const V1_MAX_SIGNATURES = 12
-export const V1_MAX_ACCOUNTS_PER_INSTRUCTION = 255
+const V1_MAX_ACCOUNTS = 64
+const V1_MAX_INSTRUCTIONS = 64
+const V1_MAX_SIGNATURES = 12
+const V1_MAX_ACCOUNTS_PER_INSTRUCTION = 255
 
 /** Packet limit for legacy / v0 transactions (and for base58-encoded payloads on RPC). */
 export const LEGACY_MAX_TX_BYTES = 1232
@@ -209,7 +209,7 @@ export interface BuiltV1Transaction {
 }
 
 /** Distinct account addresses a message over these instructions would carry. */
-export function countV1Accounts(feePayer: string, instructions: GenericInstruction[]): { accounts: number; signers: number } {
+function countV1Accounts(feePayer: string, instructions: GenericInstruction[]): { accounts: number; signers: number } {
   const all = new Set<string>([feePayer])
   const signers = new Set<string>([feePayer])
   for (const ix of instructions) {

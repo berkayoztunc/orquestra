@@ -19,17 +19,7 @@ Orquestra is an IDL-to-API platform for Solana programs. It accepts Anchor and C
 
 ## Documentation Map
 
-- [Getting Started](./getting-started.md)
-- [Architecture](./architecture.md)
-- [Dashboard](./dashboard.md)
-- [API Reference](./api-reference.md)
-- [MCP Tools](./mcp-tools.md)
-- [Agent Skills](./agent-skills.md)
-- [Published Packages](./packages.md)
-- [User CLI](./user-cli.md)
-- [CLI Discovery Tools](./cli-discovery.md)
-- [Deployment](./deployment.md)
-- [Data Model](./data-model.md)
+See [SUMMARY.md](./SUMMARY.md) for the full table of contents.
 
 ## Base URLs
 

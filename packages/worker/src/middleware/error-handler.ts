@@ -5,7 +5,7 @@ import { isRpcRateLimitedError, rpcRetryAfterSec } from '../utils/rpc-guard'
 /**
  * Structured API error class for consistent error responses
  */
-export class APIError extends Error {
+class APIError extends Error {
   constructor(
     public statusCode: number,
     message: string,
@@ -48,7 +48,6 @@ export async function errorHandler(c: Context, next: Next) {
     // Log unexpected errors
     console.error('Unhandled error:', err)
 
-    const message = err instanceof Error ? err.message : 'Internal Server Error'
     return c.json(
       {
         error: 'Internal Server Error',
@@ -82,34 +81,10 @@ export function rpcErrorResponse(c: Context, err: unknown): Response | null {
 
 // ----- Error factory helpers -----
 
-export function badRequest(message: string, details?: unknown): APIError {
-  return new APIError(400, message, 'BAD_REQUEST', details)
-}
 
-export function unauthorized(message = 'Unauthorized'): APIError {
-  return new APIError(401, message, 'UNAUTHORIZED')
-}
 
-export function forbidden(message = 'Forbidden'): APIError {
-  return new APIError(403, message, 'FORBIDDEN')
-}
 
-export function notFound(resource = 'Resource'): APIError {
-  return new APIError(404, `${resource} not found`, 'NOT_FOUND')
-}
 
-export function conflict(message: string): APIError {
-  return new APIError(409, message, 'CONFLICT')
-}
 
-export function validationError(errors: Array<{ field: string; message: string }>): APIError {
-  return new APIError(422, 'Validation failed', 'VALIDATION_ERROR', { errors })
-}
 
-export function tooManyRequests(retryAfter: number): APIError {
-  return new APIError(429, `Rate limit exceeded. Try again in ${retryAfter} seconds.`, 'RATE_LIMIT_EXCEEDED', { retryAfter })
-}
 
-export function internalError(message = 'Internal Server Error'): APIError {
-  return new APIError(500, message, 'INTERNAL_ERROR')
-}

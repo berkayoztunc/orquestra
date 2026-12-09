@@ -219,7 +219,7 @@ export async function computePipelineHealth(env: HealthEnv): Promise<PipelineHea
 
 // ── Auto-remediation ─────────────────────────────────────────────────────────
 
-export async function remediatePipeline(env: HealthEnv, health: PipelineHealth): Promise<string[]> {
+async function remediatePipeline(env: HealthEnv, health: PipelineHealth): Promise<string[]> {
   const actions: string[] = []
   const failing = new Map(health.checks.filter((c) => !c.ok).map((c) => [c.name, c]))
 

@@ -51,7 +51,7 @@ export type SolanaRpcEnv = {
  * URLs that come from the environment are NOT checked against this list — see
  * `resolveSolanaRpcUrl`. Env values are trusted and their hostnames are secrets.
  */
-export const SOLANA_RPC_ALLOWLIST: AllowlistEntry[] = [
+const SOLANA_RPC_ALLOWLIST: AllowlistEntry[] = [
   { host: 'api.mainnet-beta.solana.com' },
   { host: 'api.devnet.solana.com' },
   { host: 'api.testnet.solana.com' },
@@ -99,7 +99,7 @@ function assertRpcUrlAllowed(rpcUrl: string, env: SolanaRpcEnv): string {
   throw new RpcUrlNotAllowedError(host)
 }
 
-export function parseRpcUrlList(raw?: string | null): string[] {
+function parseRpcUrlList(raw?: string | null): string[] {
   if (!raw) return []
   return raw
     .split(',')

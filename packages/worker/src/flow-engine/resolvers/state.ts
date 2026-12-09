@@ -19,7 +19,7 @@ export interface ResolvePdaStateOutput {
   lamports: number | null
 }
 
-export const resolvePdaStateNode: NodeImplementation<ResolvePdaStateInput, ResolvePdaStateOutput> = {
+const resolvePdaStateNode: NodeImplementation<ResolvePdaStateInput, ResolvePdaStateOutput> = {
   type: 'resolve.pda_state',
   major: 1,
   effect: 'read',

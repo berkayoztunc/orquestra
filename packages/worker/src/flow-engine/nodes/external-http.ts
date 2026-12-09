@@ -13,7 +13,7 @@
  * hosts, not an open proxy.
  */
 
-import type { NodeContext, NodeImplementation } from '../types'
+import type { NodeImplementation } from '../types'
 import { registerNode } from '../node-registry'
 import { isUrlAllowlisted as matchesAllowlist, type AllowlistEntry } from '../../utils/url-allowlist'
 
@@ -38,7 +38,7 @@ export interface ExternalHttpOutput {
   body: unknown
 }
 
-export const externalHttpNode: NodeImplementation<ExternalHttpInput, ExternalHttpOutput> = {
+const externalHttpNode: NodeImplementation<ExternalHttpInput, ExternalHttpOutput> = {
   type: 'external.http',
   major: 1,
   effect: 'external',

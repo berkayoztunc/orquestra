@@ -3,7 +3,7 @@
  * Generates Markdown documentation from Anchor IDL
  */
 
-import type { AnchorIDL, AnchorInstruction, AnchorAccount, AnchorError, AnchorEvent, CodamaIDL, CodamaInstructionAccount, CodamaInstructionArgument } from './idl-parser'
+import type { AnchorIDL, CodamaIDL, CodamaInstructionAccount } from './idl-parser'
 import { resolveType, extractPDASeeds, getDefinedTypeName, resolveDefinedType, resolveAccountFields, resolveEventFields, normalizeAccountMeta, normalizeField, detectIDLFormat, getCodamaUserArgs, resolveCodamaType } from './idl-parser'
 import { listPdaAccounts, listCodamaPdaAccounts } from './pda'
 
@@ -497,7 +497,6 @@ function generateCodamaDocumentation(
   cpiMd?: string | null,
 ): GeneratedDocs {
   const normalizedApiBase = normalizeApiBaseUrl(apiBaseUrl)
-  const base = `${normalizedApiBase}/${projectSlug}`
   const prog = idl.program
 
   const overview = generateCodamaOverview(idl, programId, normalizedApiBase, projectSlug)

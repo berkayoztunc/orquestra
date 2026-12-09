@@ -15,7 +15,7 @@ export function normalizeProjectName(name: string): string {
     .replace(/[^a-z0-9]/g, '')
 }
 
-export function levenshtein(a: string, b: string): number {
+function levenshtein(a: string, b: string): number {
   if (a === b) return 0
   if (!a.length) return b.length
   if (!b.length) return a.length

@@ -12,9 +12,6 @@ function getCurrentTimestamp(): string {
   return new Date().toISOString()
 }
 
-function slugify(text: string): string {
-  return text.toLowerCase().replace(/\s+/g, '-').replace(/[^\w-]/g, '').replace(/-+/g, '-')
-}
 
 async function upsertProjectByProgramId(
   db: any,
@@ -178,7 +175,6 @@ app.post('/idl', ingestKeyMiddleware, async (c) => {
       }
 
       const proposedProjectId = generateId()
-      const slug = slugify(programName)
       const upserted = await upsertProjectByProgramId(db, {
         projectId: proposedProjectId,
         programId: body.programId,

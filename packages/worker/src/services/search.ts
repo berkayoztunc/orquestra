@@ -340,33 +340,3 @@ export async function setCategoryAndAliases(
     .run()
 }
 
-/**
- * Popular alias mappings to improve search UX
- * Maps common misspellings and variations to canonical names
- */
-export const KNOWN_ALIASES: Record<string, { category: string; aliases: string[] }> = {
-  pumpfun: {
-    category: 'token-launch',
-    aliases: ['pump', 'pump.fun', 'pumpfun', 'pump fun'],
-  },
-  magic_eden: {
-    category: 'nft-marketplace',
-    aliases: ['magiceden', 'magic eden', 'me'],
-  },
-  raydium: {
-    category: 'dex-amm',
-    aliases: ['ray', 'raydium', 'ray dium'],
-  },
-  orca: {
-    category: 'dex-amm',
-    aliases: ['orca swap', 'orca protocol'],
-  },
-  marinade: {
-    category: 'staking',
-    aliases: ['marin', 'marinade stake'],
-  },
-  marinade_finance: {
-    category: 'staking',
-    aliases: ['marin', 'marinade finance'],
-  },
-}

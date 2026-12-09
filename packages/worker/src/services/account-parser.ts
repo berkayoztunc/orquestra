@@ -172,7 +172,6 @@ class BorshReader {
 
   readI128(): bigint {
     const lo = this.readU64()
-    const hi = BigInt(this.view.getInt32(this.offset, true))
     // reconstruct signed 128 bit
     const hiWord = BigInt(this.view.getUint32(this.offset, true))
     const hiSignedWord = BigInt(this.view.getInt32(this.offset + 4, true))

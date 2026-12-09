@@ -15,7 +15,7 @@
  * therefore an upper bound — actual spend with session affinity is lower.
  */
 
-export const USD_PER_NEURON = 0.011 / 1000
+const USD_PER_NEURON = 0.011 / 1000
 
 interface ModelRate {
   usdPerInputToken: number

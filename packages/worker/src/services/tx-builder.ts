@@ -8,8 +8,8 @@
  * `VersionedTransaction.deserialize` will not work on these bytes until a v0 builder exists.
  */
 
-import type { AnchorIDL, AnchorInstruction, AnchorAccountMeta, AnchorType, AnchorError, CodamaIDL, CodamaTypeNode, CodamaInstructionArgument, CodamaValueNode } from './idl-parser'
-import { getInstruction, resolveType, getDefinedTypeName, lookupType, normalizeAccountMeta, normalizeField, getIDLProgramName, detectIDLFormat, getCodamaInstruction, getCodamaDiscriminatorBytes, getCodamaUserArgs } from './idl-parser'
+import type { AnchorIDL, AnchorInstruction, AnchorAccountMeta, AnchorType, AnchorError, CodamaIDL, CodamaTypeNode, CodamaInstructionArgument } from './idl-parser'
+import { getInstruction, getDefinedTypeName, normalizeAccountMeta, normalizeField, getIDLProgramName, detectIDLFormat, getCodamaInstruction, getCodamaDiscriminatorBytes, getCodamaUserArgs } from './idl-parser'
 import type { ResolvedCluster } from '../utils/solana-rpc'
 import { rpcFetch, RPC_TIMEOUTS } from '../utils/solana-rpc'
 import { MemoCache } from '../utils/memo-cache'
@@ -1184,7 +1184,7 @@ export interface ComposeTransactionResponse {
  * are reported back separately so the caller can note them in `risk.reasons`
  * rather than failing the whole compose over one bad address.
  */
-export async function fetchLookupTables(
+async function fetchLookupTables(
   addresses: string[],
   rpcUrl: string,
 ): Promise<{ tables: AddressLookupTableAccount[]; missing: string[] }> {

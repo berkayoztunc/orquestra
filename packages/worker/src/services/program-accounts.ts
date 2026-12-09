@@ -99,7 +99,7 @@ function shouldRetryWithV2(message: string): boolean {
   return /getProgramAccountsV2|account index service overloaded|pagination/i.test(message)
 }
 
-export function getFixedAnchorTypeSize(type: any, idl: AnchorIDL, depth = 0): number | null {
+function getFixedAnchorTypeSize(type: any, idl: AnchorIDL, depth = 0): number | null {
   if (depth > 10) return null
 
   if (typeof type === 'string') {

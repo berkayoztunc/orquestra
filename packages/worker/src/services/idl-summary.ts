@@ -25,8 +25,8 @@ export function clearIdlSummaryMemo(): void {
   summaryMemo.clear()
 }
 
-export const IDL_SUMMARY_SCHEMA_VERSION = 1
-export const IDL_SUMMARY_TTL_SECONDS = 604800
+const IDL_SUMMARY_SCHEMA_VERSION = 1
+const IDL_SUMMARY_TTL_SECONDS = 604800
 
 export interface IdlSummary {
   schemaVersion: 1

@@ -63,7 +63,7 @@ function hexToBase64(hex: string): string {
   return btoa(binary)
 }
 
-export const buildInstructionNode: NodeImplementation<BuildInstructionInput, BuildInstructionOutput> = {
+const buildInstructionNode: NodeImplementation<BuildInstructionInput, BuildInstructionOutput> = {
   type: 'orquestra.build_instruction',
   major: 1,
   effect: 'read',

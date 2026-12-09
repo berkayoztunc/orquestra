@@ -62,7 +62,7 @@ export function parseJupiterQuoteResponse(json: unknown): ResolveQuoteOutput {
   }
 }
 
-export const resolveQuoteNode: NodeImplementation<ResolveQuoteInput, ResolveQuoteOutput> = {
+const resolveQuoteNode: NodeImplementation<ResolveQuoteInput, ResolveQuoteOutput> = {
   type: 'resolve.quote',
   major: 1,
   effect: 'external',

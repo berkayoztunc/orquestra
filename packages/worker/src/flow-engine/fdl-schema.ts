@@ -93,7 +93,7 @@ export function parseRef(value: string): ParsedRef | null {
 }
 
 /** A bare (non-optional) ref pattern, used to validate `if` fields. */
-export const BARE_REF_PATTERN = /^\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$/
+const BARE_REF_PATTERN = /^\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)*$/
 
 /**
  * Recursively walk a JSON-like value (as found in a node's `in` object) and
@@ -165,15 +165,6 @@ export function collectExpressionStrings(value: unknown): string[] {
   return out
 }
 
-/** True if `value` is a syntactically valid expression string (has $refs + operators, parses cleanly). */
-export function isValidExpressionString(value: string): boolean {
-  try {
-    parseExpression(value)
-    return true
-  } catch {
-    return false
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Generic JSON value schema (used for `in` field values: literal or ref)
@@ -215,8 +206,7 @@ export type FlowMeta = z.infer<typeof FlowMetaSchema>
 // ---------------------------------------------------------------------------
 
 export const FLOW_INPUT_TYPES = ['pubkey', 'u64', 'u32', 'u16', 'u8', 'i64', 'i32', 'string', 'bool', 'bps'] as const
-export const FlowInputTypeSchema = z.enum(FLOW_INPUT_TYPES)
-export type FlowInputType = z.infer<typeof FlowInputTypeSchema>
+const FlowInputTypeSchema = z.enum(FLOW_INPUT_TYPES)
 
 export const FlowInputSpecSchema = z
   .object({
@@ -227,9 +217,8 @@ export const FlowInputSpecSchema = z
   .passthrough()
 export type FlowInputSpec = z.infer<typeof FlowInputSpecSchema>
 
-export const FLOW_OUTPUT_TYPES = ['transaction', 'transaction[]', 'json', 'u64', 'string', 'bool'] as const
-export const FlowOutputTypeSchema = z.enum(FLOW_OUTPUT_TYPES)
-export type FlowOutputType = z.infer<typeof FlowOutputTypeSchema>
+const FLOW_OUTPUT_TYPES = ['transaction', 'transaction[]', 'json', 'u64', 'string', 'bool'] as const
+const FlowOutputTypeSchema = z.enum(FLOW_OUTPUT_TYPES)
 
 export const FlowOutputSpecSchema = z
   .object({
@@ -265,17 +254,15 @@ export type FlowNode = z.infer<typeof FlowNodeSchema>
 // policies
 // ---------------------------------------------------------------------------
 
-export const FlowBudgetsSchema = z.object({
+const FlowBudgetsSchema = z.object({
   wallTimeMs: z.number().positive().optional(),
   externalCalls: z.number().int().nonnegative().optional(),
   rpcCalls: z.number().int().nonnegative().optional(),
 })
-export type FlowBudgets = z.infer<typeof FlowBudgetsSchema>
 
-export const FlowPoliciesSchema = z.object({
+const FlowPoliciesSchema = z.object({
   budgets: FlowBudgetsSchema.optional(),
 })
-export type FlowPolicies = z.infer<typeof FlowPoliciesSchema>
 
 // ---------------------------------------------------------------------------
 // document

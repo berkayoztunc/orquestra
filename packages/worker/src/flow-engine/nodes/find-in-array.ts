@@ -28,7 +28,7 @@ export interface FindInArrayOutput {
   value: unknown | null
 }
 
-export const logicFindInArrayNode: NodeImplementation<FindInArrayInput, FindInArrayOutput> = {
+const logicFindInArrayNode: NodeImplementation<FindInArrayInput, FindInArrayOutput> = {
   type: 'logic.find_in_array',
   major: 1,
   effect: 'pure',

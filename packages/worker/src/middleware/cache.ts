@@ -47,7 +47,7 @@ interface CacheOptions {
  *
  * Cache keys follow the pattern: `resp:<prefix>:<path>[?query]`
  */
-export function responseCache(opts: CacheOptions = {}) {
+function responseCache(opts: CacheOptions = {}) {
   const { ttl = 300, prefix = 'resp', includeQuery = true } = opts
 
   return createMiddleware<Env>(async (c, next) => {
@@ -195,17 +195,7 @@ export async function invalidateCache(
   }
 }
 
-/** Preset: Public API endpoints — 5 min cache */
-export const publicApiCache = responseCache({
-  ttl: 300,
-  prefix: 'api',
-})
 
-/** Preset: Documentation — 1 hour cache */
-export const docsCache = responseCache({
-  ttl: 3600,
-  prefix: 'docs',
-})
 
 /** Preset: Project listing — 30s cache (anonymous only; auth-header requests skip) */
 export const projectListCache = responseCache({

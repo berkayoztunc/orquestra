@@ -1,5 +1,5 @@
 import { Context, Next } from 'hono'
-import { verifyJWT, type JWTPayload } from '../services/jwt'
+import { verifyJWT } from '../services/jwt'
 
 function resourceMetadataUrl(c: Context): string {
   return `${new URL(c.req.url).origin}/.well-known/oauth-protected-resource`
@@ -105,48 +105,3 @@ export async function ingestKeyMiddleware(c: Context, next: Next) {
   await next()
 }
 
-/**
- * API key authentication middleware
- * Checks X-API-Key header against database
- */
-export async function apiKeyMiddleware(c: Context, next: Next) {
-  const apiKey = c.req.header('X-API-Key')
-
-  if (!apiKey) {
-    return unauthorizedJson(c, 'Missing X-API-Key header', 'ApiKey')
-  }
-
-  try {
-    const db = c.env?.DB
-    if (!db) {
-      return c.json({ error: 'Server configuration error' }, 500)
-    }
-
-    const result = await db
-      .prepare(
-        `SELECT ak.*, p.user_id, p.name as project_name 
-         FROM api_keys ak 
-         JOIN projects p ON ak.project_id = p.id 
-         WHERE ak.key = ? AND (ak.expires_at IS NULL OR ak.expires_at > datetime('now'))`
-      )
-      .bind(apiKey)
-      .first()
-
-    if (!result) {
-      return unauthorizedJson(c, 'Invalid or expired API key', 'ApiKey')
-    }
-
-    // Update last_used timestamp
-    await db
-      .prepare('UPDATE api_keys SET last_used = datetime(\'now\') WHERE key = ?')
-      .bind(apiKey)
-      .run()
-
-    c.set('apiKeyProjectId', result.project_id)
-    c.set('apiKeyUserId', result.user_id)
-
-    await next()
-  } catch (err) {
-    return c.json({ error: 'Authentication failed' }, 500)
-  }
-}

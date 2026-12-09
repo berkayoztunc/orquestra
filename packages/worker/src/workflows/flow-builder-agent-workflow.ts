@@ -46,7 +46,7 @@ const TAG = '[flow-builder-agent]'
  * `usd_estimated` values confirm the per-attempt cost after the tool-output
  * caps, rather than guessing.
  */
-export const MAX_ATTEMPTS_PER_RUN = 3
+const MAX_ATTEMPTS_PER_RUN = 3
 
 type Env = SolanaRpcEnv & {
   DB: D1Database

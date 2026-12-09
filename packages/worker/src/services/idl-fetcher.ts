@@ -9,6 +9,13 @@
 
 import { validateIDL } from './idl-parser'
 import { fetchWithTimeout } from '../utils/solana-rpc'
+import {
+  availableRpcUrls,
+  isRateLimitLikeError,
+  noteRpcRateLimited,
+  parseRetryAfter,
+  rateLimitedErrorFor,
+} from '../utils/rpc-guard'
 
 function normalizeRpcUrls(rpcUrl: string | string[]): string[] {
   return Array.isArray(rpcUrl) ? rpcUrl : [rpcUrl]
@@ -281,7 +288,12 @@ export async function fetchAnchorIDLFromChain(
     getAnchorIdlPdaAddress(programId),
   ])
 
-  for (const url of rpcUrls) {
+  // Rate limiting must not read as "no IDL": callers mark the program no_idl
+  // on null. Throw RpcRateLimitedError when every endpoint is rate limited.
+  const available = availableRpcUrls(rpcUrls)
+  let rateLimited = 0
+
+  for (const url of available) {
     try {
       // Check both addresses in one RPC call
       const response = await fetchWithTimeout(url, {
@@ -298,6 +310,11 @@ export async function fetchAnchorIDLFromChain(
         }),
       })
 
+      if (response.status === 429) {
+        noteRpcRateLimited(url, parseRetryAfter(response.headers.get('Retry-After')))
+        rateLimited++
+        continue
+      }
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }
@@ -342,6 +359,7 @@ export async function fetchAnchorIDLFromChain(
     }
   }
 
+  if (available.length > 0 && rateLimited === available.length) throw rateLimitedErrorFor(rpcUrls)
   return null
 }
 
@@ -360,7 +378,7 @@ export async function fetchIdlWithSource(
   const rpcUrls = normalizeRpcUrls(rpcUrl)
   let lastError: unknown = null
 
-  for (const url of rpcUrls) {
+  for (const url of availableRpcUrls(rpcUrls)) {
     try {
       // Dynamic imports for graceful fallback if bundling has issues in Workers
       const { fetchIdlWrapped } = await import('@solana/idl')
@@ -383,6 +401,7 @@ export async function fetchIdlWithSource(
       }
     } catch (err) {
       lastError = err
+      if (isRateLimitLikeError(err)) noteRpcRateLimited(url)
       if (!shouldTryNextRpc(err)) {
         console.warn('[idl-fetcher] @solana/idl unavailable, falling back to Anchor fetcher:', err)
         const fallback = await fetchAnchorIDLFromChain(programId, rpcUrls)
@@ -409,7 +428,10 @@ export async function hasProgramOwnedAnchorIdlAccount(
   rpcUrl: string | string[],
 ): Promise<boolean> {
   const rpcUrls = normalizeRpcUrls(rpcUrl)
-  for (const url of rpcUrls) {
+  // "Not owned" marks a candidate no_idl, so rate limiting must throw instead.
+  const available = availableRpcUrls(rpcUrls)
+  let rateLimited = 0
+  for (const url of available) {
     try {
       const oldStyle = await getIdlAccountAddress(programId)
       const newStyle = await getAnchorIdlPdaAddress(programId)
@@ -425,6 +447,11 @@ export async function hasProgramOwnedAnchorIdlAccount(
         }),
       })
 
+      if (response.status === 429) {
+        noteRpcRateLimited(url, parseRetryAfter(response.headers.get('Retry-After')))
+        rateLimited++
+        continue
+      }
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`)
       }
@@ -445,5 +472,6 @@ export async function hasProgramOwnedAnchorIdlAccount(
     }
   }
 
+  if (available.length > 0 && rateLimited === available.length) throw rateLimitedErrorFor(rpcUrls)
   return false
 }

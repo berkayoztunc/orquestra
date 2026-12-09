@@ -1,6 +1,6 @@
 import { WorkflowEntrypoint, WorkflowStep, WorkflowEvent } from 'cloudflare:workers'
 import { processCandidates, type SyncEnv } from '../services/idl-sync'
-import { buildMainnetRpcUrlList } from '../utils/solana-rpc'
+import { buildBackgroundRpcUrlList } from '../utils/solana-rpc'
 import { recordWorkflowInstance } from '../services/workflow-registry'
 import { generateId } from '../utils/id'
 import { hibernateEvery } from '../utils/workflow-helpers'
@@ -33,6 +33,15 @@ const MAX_CHUNKS = 60
 
 /** Safety valve on self-continuation depth (60 × 6k = 360k candidates max). */
 const MAX_ROUNDS = 60
+
+/**
+ * Consecutive RPC-rate-limited chunks to sleep through before giving up on
+ * this run. Each pause sleeps max(60 s, Retry-After) doubled per pause (60 s,
+ * 120 s, 240 s). After that the quota is assumed drained (e.g. monthly
+ * credits), the run ends WITHOUT a continuation, and the next cron retries.
+ */
+const MAX_RPC_PAUSES = 3
+const RPC_PAUSE_MAX_SEC = 15 * 60
 
 type Env = SyncEnv & {
   CANDIDATES_IMPORT_WORKFLOW: any
@@ -87,6 +96,8 @@ export class CandidatesImportWorkflow extends WorkflowEntrypoint<Env, Candidates
     let checked = 0
     let imported = 0
     let queueEmpty = false
+    let rpcPauses = 0
+    let rpcExhausted = false
 
     try {
       for (let i = 0; i < MAX_CHUNKS; i++) {
@@ -94,7 +105,7 @@ export class CandidatesImportWorkflow extends WorkflowEntrypoint<Env, Candidates
           `${mode} chunk ${i + 1} of ${MAX_CHUNKS} (round ${round})`,
           { timeout: '5 minutes', retries: { limit: 2, delay: 15000, backoff: 'exponential' } },
           async () => {
-            const rpcUrls = buildMainnetRpcUrlList(this.env)
+            const rpcUrls = buildBackgroundRpcUrlList(this.env)
             const r = await processCandidates(
               this.env.DB,
               rpcUrls,
@@ -105,12 +116,31 @@ export class CandidatesImportWorkflow extends WorkflowEntrypoint<Env, Candidates
               sweepStart ? { sweepBefore: sweepStart } : undefined,
               this.env.HELIUS_API_KEY,
             )
-            return { checked: r.checked, imported: r.imported }
+            return { checked: r.checked, imported: r.imported, rpcRateLimitedRetryAfterSec: r.rpcRateLimitedRetryAfterSec ?? null }
           },
         )
 
         checked += result.checked
         imported += result.imported
+
+        // RPC out of quota: candidates not reached were left untouched, so
+        // sleep and retry rather than read the short chunk as an empty queue.
+        if (result.rpcRateLimitedRetryAfterSec != null) {
+          rpcPauses++
+          if (rpcPauses > MAX_RPC_PAUSES) {
+            rpcExhausted = true
+            console.warn(`${TAG} RPC still rate limited after ${MAX_RPC_PAUSES} pauses — ending run`)
+            break
+          }
+          const pauseSec = Math.min(
+            RPC_PAUSE_MAX_SEC,
+            Math.max(60, result.rpcRateLimitedRetryAfterSec) * 2 ** (rpcPauses - 1),
+          )
+          console.warn(`${TAG} RPC rate limited — pausing ${pauseSec}s (pause ${rpcPauses}/${MAX_RPC_PAUSES})`)
+          await step.sleep(`rpc cooldown after chunk ${i + 1}`, `${pauseSec} seconds`)
+          continue
+        }
+        rpcPauses = 0
 
         if (result.checked === 0) {
           queueEmpty = true
@@ -162,7 +192,7 @@ export class CandidatesImportWorkflow extends WorkflowEntrypoint<Env, Candidates
     )
 
     // Self-continue while work remains — each instance stays small and durable.
-    const willContinue = !queueEmpty && round < MAX_ROUNDS
+    const willContinue = !queueEmpty && !rpcExhausted && round < MAX_ROUNDS
     if (willContinue) {
       await step.do(
         'spawn continuation',
@@ -186,7 +216,7 @@ export class CandidatesImportWorkflow extends WorkflowEntrypoint<Env, Candidates
       )
     }
 
-    const summary = { runId, mode, round, checked, imported, queueEmpty }
+    const summary = { runId, mode, round, checked, imported, queueEmpty, rpcRateLimited: rpcExhausted }
     console.log(`${TAG} complete`, summary)
     // Only the final instance of a logical run reports — continuation rounds
     // stay silent (see willContinue above).

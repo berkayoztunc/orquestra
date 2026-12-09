@@ -13,7 +13,7 @@
  * exist on-chain yet, builds the creation instruction (using `owner` as payer for MVP).
  */
 
-import { Connection, PublicKey } from '@solana/web3.js'
+import { PublicKey } from '@solana/web3.js'
 import {
   createAssociatedTokenAccountInstruction,
   getAssociatedTokenAddress,
@@ -22,6 +22,7 @@ import {
 } from '@solana/spl-token'
 import type { FlowInstruction, NodeContext, NodeImplementation } from '../types'
 import { registerNode } from '../node-registry'
+import { createRpcConnection } from '../../utils/rpc-connection'
 
 // ────────────────────────────────────────────────────────
 // resolve.pda@1
@@ -139,7 +140,7 @@ export const resolveAtaNode: NodeImplementation<ResolveAtaInput, ResolveAtaOutpu
   async run(input: ResolveAtaInput, ctx: NodeContext): Promise<ResolveAtaOutput> {
     const owner = new PublicKey(input.owner)
     const mint = new PublicKey(input.mint)
-    const connection = new Connection(ctx.rpcUrl)
+    const connection = createRpcConnection(ctx.rpcUrl)
 
     let tokenProgram: PublicKey
     if (input.tokenProgram) {

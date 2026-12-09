@@ -1,5 +1,6 @@
 import { validateIDL } from './idl-parser'
 import { MANUAL_IDL_NOTICE, compareInstructionSets, type IdlComparison, type IdlSource } from './idl-provenance'
+import { availableRpcUrls, isRateLimitLikeError, noteRpcRateLimited, rateLimitedErrorFor } from '../utils/rpc-guard'
 
 /**
  * Looks up the on-chain IDL for a program so a manual upload can be judged against it.
@@ -32,8 +33,11 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 
 export async function checkOnChainIdl(programId: string, rpcUrls: string[]): Promise<OnChainIdlCheck> {
   let lastError = 'no RPC endpoint configured'
+  // Throws RpcRateLimitedError when every endpoint is cooling down after a 429.
+  const available = availableRpcUrls(rpcUrls)
+  let rateLimited = 0
 
-  for (const url of rpcUrls) {
+  for (const url of available) {
     try {
       const { fetchIdlWrapped } = await import('@solana/idl')
       const { createSolanaRpc, address } = await import('@solana/kit')
@@ -57,9 +61,14 @@ export async function checkOnChainIdl(programId: string, rpcUrls: string[]): Pro
       return { status: 'unreadable', source }
     } catch (err) {
       lastError = (err as Error).message
+      if (isRateLimitLikeError(err)) {
+        noteRpcRateLimited(url)
+        rateLimited++
+      }
     }
   }
 
+  if (available.length > 0 && rateLimited === available.length) throw rateLimitedErrorFor(rpcUrls)
   return { status: 'error', message: lastError }
 }
 

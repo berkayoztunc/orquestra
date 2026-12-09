@@ -4,6 +4,13 @@
  */
 
 import { isUrlAllowlisted, type AllowlistEntry } from './url-allowlist'
+import {
+  availableRpcUrls,
+  isRpcRateLimitedError,
+  noteRpcRateLimited,
+  parseRetryAfter,
+  rateLimitedErrorFor,
+} from './rpc-guard'
 
 export type ResolvedCluster = 'mainnet-beta' | 'devnet' | 'testnet' | 'custom'
 
@@ -14,6 +21,14 @@ export type SolanaRpcEnv = {
   SOLANA_MAINNET_FALLBACK_RPC_URLS?: string
   SOLANA_DEVNET_RPC_URL?: string
   SOLANA_TESTNET_RPC_URL?: string
+  /**
+   * Dedicated mainnet RPC for background jobs (candidate import, chain
+   * discovery, IDL sync). When set, those jobs never touch the user-facing
+   * SOLANA_MAINNET_RPC_URL quota. See buildBackgroundRpcUrlList().
+   */
+  SOLANA_BACKGROUND_RPC_URL?: string
+  /** Comma-separated fallbacks for SOLANA_BACKGROUND_RPC_URL. */
+  SOLANA_BACKGROUND_FALLBACK_RPC_URLS?: string
   /** Extra allowlisted RPC hosts, comma-separated. Operator-only — see SOLANA_RPC_ALLOWLIST. */
   SOLANA_RPC_ALLOWLIST_EXTRA?: string
   /** '1' enforces the allowlist. Anything else logs rejections but allows them through. */
@@ -102,6 +117,24 @@ export function buildMainnetRpcUrlList(env: SolanaRpcEnv): string[] {
   ].filter((value): value is string => Boolean(value && value.trim()))
 
   return [...new Set(urls)]
+}
+
+/**
+ * Mainnet endpoints for background jobs. With SOLANA_BACKGROUND_RPC_URL set,
+ * the list is that endpoint, its fallbacks and the public RPC — deliberately
+ * NOT the user-facing endpoints, so a sync sweep cannot drain the quota that
+ * /mcp, /api and flows depend on. Without it, falls back to the shared list.
+ */
+export function buildBackgroundRpcUrlList(env: SolanaRpcEnv): string[] {
+  const dedicated = env.SOLANA_BACKGROUND_RPC_URL?.trim()
+  if (!dedicated) return buildMainnetRpcUrlList(env)
+  return [
+    ...new Set([
+      dedicated,
+      ...parseRpcUrlList(env.SOLANA_BACKGROUND_FALLBACK_RPC_URLS),
+      'https://api.mainnet-beta.solana.com',
+    ]),
+  ]
 }
 
 /**
@@ -213,6 +246,10 @@ export function fetchWithTimeout(
  * Tries each URL in order; advances on timeout, network error, or HTTP 5xx/429.
  * Non-retryable responses (4xx other than 429) are returned as-is so callers
  * keep their existing error handling.
+ *
+ * Endpoints cooling down after a 429 are skipped (see utils/rpc-guard.ts).
+ * When every endpoint is rate limited or cooling down, throws
+ * `RpcRateLimitedError` instead of a generic error.
  */
 export async function rpcFetch(
   urls: string | string[],
@@ -220,9 +257,11 @@ export async function rpcFetch(
   timeoutMs: number,
 ): Promise<Response> {
   const list = Array.isArray(urls) ? urls : [urls]
+  const available = availableRpcUrls(list)
   let lastError: unknown
+  let sawNonRateLimitFailure = false
 
-  for (const url of list) {
+  for (const url of available) {
     try {
       const response = await fetchWithTimeout(
         url,
@@ -233,16 +272,25 @@ export async function rpcFetch(
         },
         timeoutMs,
       )
-      if (response.status >= 500 || response.status === 429) {
+      if (response.status === 429) {
+        noteRpcRateLimited(url, parseRetryAfter(response.headers.get('Retry-After')))
+        lastError = new Error(`RPC request failed: HTTP ${response.status}`)
+        continue
+      }
+      if (response.status >= 500) {
+        sawNonRateLimitFailure = true
         lastError = new Error(`RPC request failed: HTTP ${response.status}`)
         continue
       }
       return response
     } catch (error) {
+      sawNonRateLimitFailure = true
       lastError = error
     }
   }
 
+  // Rate limited everywhere we could reach (the rest were already cooling down).
+  if (!sawNonRateLimitFailure && list.length > 0) throw rateLimitedErrorFor(list)
   throw lastError instanceof Error ? lastError : new Error('RPC request failed: all endpoints unreachable')
 }
 
@@ -391,10 +439,12 @@ export async function getSignaturesForAddress(
   // the URLs ourselves so a JSON-RPC error also advances to the next one.
   const list = Array.isArray(rpcUrls) ? rpcUrls : [rpcUrls]
   let lastError: unknown
+  let allRateLimited = true
 
-  for (const url of list) {
+  for (const url of availableRpcUrls(list)) {
     try {
       const response = await rpcFetch(url, body, RPC_TIMEOUTS.signatures)
+      allRateLimited = false
       if (!response.ok) {
         lastError = new Error(`RPC request failed: HTTP ${response.status}`)
         continue
@@ -416,9 +466,11 @@ export async function getSignaturesForAddress(
       }))
     } catch (err) {
       lastError = err
+      if (!isRpcRateLimitedError(err)) allRateLimited = false
     }
   }
 
+  if (allRateLimited && list.length > 0) throw rateLimitedErrorFor(list)
   throw lastError instanceof Error ? lastError : new Error('RPC request failed: all endpoints unreachable')
 }
 

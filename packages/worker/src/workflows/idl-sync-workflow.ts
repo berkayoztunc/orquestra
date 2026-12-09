@@ -1,6 +1,6 @@
 import { WorkflowEntrypoint, WorkflowStep, WorkflowEvent } from 'cloudflare:workers'
 import { syncProjectBatch, processCandidates, type SyncEnv } from '../services/idl-sync'
-import { buildMainnetRpcUrlList } from '../utils/solana-rpc'
+import { buildBackgroundRpcUrlList } from '../utils/solana-rpc'
 import { recordWorkflowInstance, hasActiveInstance } from '../services/workflow-registry'
 import { generateId } from '../utils/id'
 import { hibernateEvery } from '../utils/workflow-helpers'
@@ -181,7 +181,7 @@ export class IdlSyncWorkflow extends WorkflowEntrypoint<Env, Params> {
       { timeout: '10 minutes', retries: { limit: 1, delay: 30000, backoff: 'exponential' } },
       async () => {
         console.log(`${TAG} starting candidate processing (limit=${CANDIDATES_PER_RUN})`)
-        const rpcUrls = buildMainnetRpcUrlList(this.env as SyncEnv)
+        const rpcUrls = buildBackgroundRpcUrlList(this.env as SyncEnv)
         const result = await processCandidates(
           this.env.DB,
           rpcUrls,

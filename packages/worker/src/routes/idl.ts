@@ -18,6 +18,7 @@ import { resolveIdlAgainstChain, checkOnChainIdl, type OnChainIdlCheck } from '.
 import { findSimilarName, idlOwnName } from '../services/name-similarity'
 import { idlProvenance } from '../services/idl-provenance'
 import { PublicKey } from '@solana/web3.js'
+import { rpcErrorResponse } from '../middleware/error-handler'
 
 const MAX_IDL_SIZE = 10 * 1024 * 1024 // 10MB
 const MAX_CPI_SIZE = 5 * 1024 * 1024 // 5MB
@@ -92,6 +93,8 @@ app.post('/check-program', uploadRateLimit, authMiddleware, async (c) => {
     }
     return c.json({ programId, status: check.status, alreadyListed: listed })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     console.error('Check program error:', err)
     return c.json({ error: 'Failed to check program' }, 500)
   }
@@ -355,6 +358,8 @@ app.post('/upload', uploadRateLimit, authMiddleware, async (c) => {
       warnings: provenanceWarnings,
     }, 201)
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     console.error('IDL upload error:', err)
     return c.json({ error: 'Failed to upload IDL', details: (err as Error).message }, 500)
   }
@@ -427,6 +432,8 @@ app.get('/:projectId', optionalAuthMiddleware, async (c) => {
       createdAt: result.created_at,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get IDL', details: (err as Error).message }, 500)
   }
 })
@@ -455,6 +462,8 @@ app.get('/:projectId/versions', optionalAuthMiddleware, async (c) => {
       versions: results?.results || [],
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list versions' }, 500)
   }
 })
@@ -583,6 +592,8 @@ app.put('/:projectId', authMiddleware, async (c) => {
       onChainIdl: onChain,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to update IDL', details: (err as Error).message }, 500)
   }
 })
@@ -643,6 +654,8 @@ app.delete('/:projectId', authMiddleware, async (c) => {
 
     return c.json({ message: 'Project and all associated data deleted', projectId })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to delete project', details: (err as Error).message }, 500)
   }
 })

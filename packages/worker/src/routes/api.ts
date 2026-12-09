@@ -20,6 +20,7 @@ import { getVisibleProject } from '../services/project-visibility'
 import { deleteProjectIdlCache } from '../services/idl-cache'
 import { validateTxOptions, TxOptionError } from '../services/tx-v1'
 import { idlProvenance, provenanceBanner, latestIdlSource, NOT_MANUAL_IDL_SQL, parseSecure, SECURE_FALSE_HINT } from '../services/idl-provenance'
+import { rpcErrorResponse } from '../middleware/error-handler'
 
 function getCurrentTimestamp(): string {
   return new Date().toISOString()
@@ -253,6 +254,8 @@ app.get('/updates', async (c) => {
       },
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     console.error('Updates list error:', err)
     return c.json({ error: 'Failed to list updates' }, 500)
   }
@@ -369,6 +372,8 @@ app.get('/projects', optionalAuthMiddleware, async (c) => {
       })
     }
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     console.error('Projects list error:', err)
     return c.json({ error: 'Failed to list projects' }, 500)
   }
@@ -387,6 +392,8 @@ app.get('/projects/mine', authMiddleware, async (c) => {
 
     return c.json({ projects: results?.results || [] })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list projects' }, 500)
   }
 })
@@ -548,6 +555,8 @@ app.get('/projects/by-program/:programId', optionalAuthMiddleware, async (c) => 
       },
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to look up program', details: (err as Error).message }, 500)
   }
 })
@@ -635,6 +644,8 @@ app.get('/projects/:projectId', optionalAuthMiddleware, async (c) => {
       },
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get project' }, 500)
   }
 })
@@ -718,6 +729,8 @@ app.put('/projects/:projectId', authMiddleware, async (c) => {
 
     return c.json({ message: 'Project updated', projectId })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to update project' }, 500)
   }
 })
@@ -752,6 +765,8 @@ app.get('/projects/:projectId/keys', authMiddleware, async (c) => {
 
     return c.json({ keys: maskedKeys })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list API keys' }, 500)
   }
 })
@@ -798,6 +813,8 @@ app.post('/projects/:projectId/keys', authMiddleware, async (c) => {
       message: 'Store this key securely. It will not be shown again.',
     }, 201)
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to create API key' }, 500)
   }
 })
@@ -820,6 +837,8 @@ app.delete('/projects/:projectId/keys/:keyId', authMiddleware, async (c) => {
 
     return c.json({ message: 'API key deleted' })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to delete API key' }, 500)
   }
 })
@@ -857,6 +876,8 @@ app.post('/projects/:projectId/keys/:keyId/rotate', authMiddleware, async (c) =>
       message: 'API key rotated successfully. Store the new key — it will not be shown again.'
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to rotate API key' }, 500)
   }
 })
@@ -920,6 +941,8 @@ app.get('/:projectId/instructions', async (c) => {
       provenance: idlProvenance(await latestIdlSource(c.env?.DB, projectId)),
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list instructions' }, 500)
   }
 })
@@ -947,6 +970,8 @@ app.get('/:projectId/instructions/:name', async (c) => {
       provenance: idlProvenance(await latestIdlSource(c.env?.DB, projectId)),
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get instruction' }, 500)
   }
 })
@@ -1043,6 +1068,8 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
     // `provenance.notice` is non-null when this IDL was uploaded manually (no on-chain IDL) — surface it to the signer.
     return c.json({ ...result, provenance: idlProvenance(await latestIdlSource(c.env?.DB, projectId)) })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     if (err instanceof RpcUrlNotAllowedError) {
       return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
     }
@@ -1071,6 +1098,8 @@ app.get('/:projectId/pda', async (c) => {
       pdaAccounts: summary.pdaAccounts,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list PDA accounts', details: (err as Error).message }, 500)
   }
 })
@@ -1112,6 +1141,8 @@ app.post('/:projectId/pda/derive', optionalAuthMiddleware, async (c) => {
 
     return c.json(result)
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to derive PDA', details: (err as Error).message }, 400)
   }
 })
@@ -1196,6 +1227,8 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
       ...(parseError ? { parseError } : {}),
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to fetch account', details: (err as Error).message }, 500)
   }
 })
@@ -1299,6 +1332,8 @@ app.post('/:projectId/program-accounts/query', optionalAuthMiddleware, async (c)
 
     return c.json({ projectId, ...result })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     if (err instanceof RpcUrlNotAllowedError) {
       return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
     }
@@ -1330,6 +1365,8 @@ app.get('/:projectId/accounts', async (c) => {
       accounts: summary.accounts,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get accounts' }, 500)
   }
 })
@@ -1350,6 +1387,8 @@ app.get('/:projectId/errors', async (c) => {
       errors: summary.errors,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get errors' }, 500)
   }
 })
@@ -1370,6 +1409,8 @@ app.get('/:projectId/events', async (c) => {
       events: summary.events,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get events' }, 500)
   }
 })
@@ -1390,6 +1431,8 @@ app.get('/:projectId/types', async (c) => {
       types: summary.types,
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get types' }, 500)
   }
 })
@@ -1534,6 +1577,8 @@ app.get('/:projectId/docs', optionalAuthMiddleware, async (c) => {
       },
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get documentation' }, 500)
   }
 })
@@ -1579,6 +1624,8 @@ app.put('/:projectId/docs', authMiddleware, async (c) => {
 
     return c.json({ message: 'Documentation updated', projectId })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to update documentation', details: (err as Error).message }, 500)
   }
 })
@@ -1613,6 +1660,8 @@ app.delete('/:projectId/docs', authMiddleware, async (c) => {
 
     return c.json({ message: 'Documentation reset to auto-generated', projectId })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to reset documentation', details: (err as Error).message }, 500)
   }
 })
@@ -1645,6 +1694,8 @@ app.get('/:projectId/addresses', optionalAuthMiddleware, async (c) => {
 
     return c.json({ projectId, addresses: results?.results || [] })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list known addresses' }, 500)
   }
 })
@@ -1700,6 +1751,8 @@ app.post('/:projectId/addresses', authMiddleware, async (c) => {
       createdAt: now,
     }, 201)
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to add known address', details: (err as Error).message }, 500)
   }
 })
@@ -1741,6 +1794,8 @@ app.put('/:projectId/addresses/:addressId', authMiddleware, async (c) => {
 
     return c.json({ message: 'Address updated', addressId })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to update address', details: (err as Error).message }, 500)
   }
 })
@@ -1763,6 +1818,8 @@ app.delete('/:projectId/addresses/:addressId', authMiddleware, async (c) => {
 
     return c.json({ message: 'Address deleted' })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to delete address' }, 500)
   }
 })
@@ -1796,6 +1853,8 @@ app.get('/:projectId/external-apis', optionalAuthMiddleware, async (c) => {
     const endpoints = ((results?.results || []) as CustomApiRow[]).map(serializeCustomApiRow)
     return c.json({ projectId, endpoints })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to list external API endpoints' }, 500)
   }
 })
@@ -1863,6 +1922,8 @@ app.post('/:projectId/external-apis', authMiddleware, async (c) => {
       updated_at: now,
     }, 201)
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to add external API endpoint', details: (err as Error).message }, 500)
   }
 })
@@ -1919,6 +1980,8 @@ app.put('/:projectId/external-apis/:endpointId', authMiddleware, async (c) => {
 
     return c.json({ message: 'External API endpoint updated', endpointId, updated_at: now })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to update external API endpoint', details: (err as Error).message }, 500)
   }
 })
@@ -1941,6 +2004,8 @@ app.delete('/:projectId/external-apis/:endpointId', authMiddleware, async (c) =>
 
     return c.json({ message: 'External API endpoint deleted' })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to delete external API endpoint' }, 500)
   }
 })
@@ -1962,6 +2027,8 @@ app.get('/:projectId/idl', optionalAuthMiddleware, async (c) => {
       provenance: idlProvenance(await latestIdlSource(c.env?.DB, projectId)),
     })
   } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     return c.json({ error: 'Failed to get IDL' }, 500)
   }
 })
@@ -2001,6 +2068,8 @@ app.post('/tx/simulate', buildRateLimit, async (c) => {
     const result = await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
     return c.json(result)
   } catch (err: any) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
     if (err instanceof RpcUrlNotAllowedError) {
       return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
     }

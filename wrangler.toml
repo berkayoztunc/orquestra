@@ -161,6 +161,13 @@ binding = "FLOW_BUILDER_AGENT_WORKFLOW"
 class_name = "FlowBuilderAgentWorkflow"
 
 # Environment: Production
+# Per-IP limit on MCP tool calls (/mcp, /flow/mcp) — see middleware/mcp-rate-limit.ts.
+# Counters are per Cloudflare location. period must be 10 or 60 (match MCP_RATE_LIMIT_PERIOD_SEC).
+[[ratelimits]]
+name = "MCP_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
 [env.production]
 name = "orquestra-worker-prod"
 compatibility_flags = ["nodejs_compat"]
@@ -259,6 +266,13 @@ binding = "FLOW_BUILDER_AGENT_WORKFLOW"
 class_name = "FlowBuilderAgentWorkflow"
 
 # Environment: Development
+# Per-IP limit on MCP tool calls (/mcp, /flow/mcp) — see middleware/mcp-rate-limit.ts.
+# Counters are per Cloudflare location. period must be 10 or 60 (match MCP_RATE_LIMIT_PERIOD_SEC).
+[[env.production.ratelimits]]
+name = "MCP_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
 [env.development]
 name = "orquestra-worker-dev"
 workers_dev = true
@@ -281,6 +295,13 @@ id = "5868c26cb04949fd88ff75c0d315d475"
 binding = "AI"
 
 # Environment Variables - Production
+# Per-IP limit on MCP tool calls (/mcp, /flow/mcp) — see middleware/mcp-rate-limit.ts.
+# Counters are per Cloudflare location. period must be 10 or 60 (match MCP_RATE_LIMIT_PERIOD_SEC).
+[[env.development.ratelimits]]
+name = "MCP_RATE_LIMITER"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
 [env.production.vars]
 ENVIRONMENT = "production"
 GITHUB_OAUTH_ID = "Ov23liMCsCr6TDxJdNy5"

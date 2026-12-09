@@ -13,10 +13,7 @@
     "type-check": "tsc --noEmit"
   },
   "dependencies": {
-    "@solana/idl": "^0.3.0",
-    "@solana/kit": "^8.6.0",
-    "@solana/web3.js": "^1.87.6",
-    "bs58": "^5.0.0"
+    "@solana/web3.js": "^1.87.6"
   },
   "devDependencies": {
     "typescript": "^5.3.3",

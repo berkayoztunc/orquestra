@@ -36,6 +36,12 @@ import type { AnchorIDL, CodamaIDL } from '../services/idl-parser'
 import { buildTransaction, simulateInstruction, simulateRawTransaction, setBlockhashCacheDisabled } from '../services/tx-builder'
 import { resolveSolanaRpcUrl, rpcUrlHost, fetchAccountInfo } from '../utils/solana-rpc'
 import { listPdaAccounts, derivePda, listCodamaPdaAccounts, deriveCodamaPda } from '../services/pda'
+import { isCodamaV2 } from '../services/codama-v2/detect'
+import type { CodamaV2IDL } from '../services/codama-v2/types'
+import { listPdasV2, derivePdaV2 } from '../services/codama-v2/pda'
+import { buildCodamaV2SummaryParts } from '../services/codama-v2/summary'
+import { decodeAccountV2, detectAccountV2, valueLabelsFor } from '../services/codama-v2/accounts'
+import { rootCtx } from '../services/codama-v2/codec'
 import { detectAccountType, deserializeAccountData } from '../services/account-parser'
 import { queryProgramAccounts } from '../services/program-accounts'
 import { generateDocumentation } from '../services/doc-generator'
@@ -125,6 +131,22 @@ const txConfigSchema = z
   .optional()
   .describe('OPTIONAL, only with txVersion "v1": message-config fields. Unset limits are measured automatically. Rejected for any other txVersion.')
 
+const accountMetaSchema = z.object({
+  pubkey: z.string(),
+  isSigner: z.boolean().optional(),
+  isWritable: z.boolean().optional(),
+})
+
+const remainingAccountsSchema = z
+  .array(accountMetaSchema)
+  .optional()
+  .describe('OPTIONAL extra account metas appended after the instruction accounts, in order (remaining accounts).')
+
+const namedRemainingAccountsSchema = z
+  .record(z.array(z.union([z.string(), accountMetaSchema])))
+  .optional()
+  .describe('OPTIONAL, Codama v2 only: named remaining-account groups listed by list_instructions (group name → pubkeys or account metas).')
+
 const buildInstructionSchema = {
   secure: secureSchema,
   projectId: z.string().describe('The orquestra project ID'),
@@ -170,6 +192,8 @@ const buildInstructionSchema = {
     ),
   txVersion: txVersionSchema,
   txConfig: txConfigSchema,
+  remainingAccounts: remainingAccountsSchema,
+  namedRemainingAccounts: namedRemainingAccountsSchema,
 }
 
 const simulateInstructionSchema = {
@@ -189,6 +213,8 @@ const simulateInstructionSchema = {
     .describe('Optional full RPC URL override (e.g. Helius). Takes precedence over `network`. Must be an https URL on an allowlisted RPC provider (api.*.solana.com, helius-rpc.com, quiknode.pro, rpcpool.com).'),
   txVersion: txVersionSchema,
   txConfig: txConfigSchema,
+  remainingAccounts: remainingAccountsSchema,
+  namedRemainingAccounts: namedRemainingAccountsSchema,
 }
 
 const derivePdaSchema = {
@@ -481,6 +507,12 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           '',
         ]
 
+        // ── Codama v2 branch ───────────────────────────────────────────────
+        if (isCodamaV2(data.idl)) {
+          lines.push(...renderCodamaV2Instructions(data.idl as unknown as CodamaV2IDL))
+          return { content: [{ type: 'text', text: provenanceBanner(data.idlSource) + lines.join('\n') }] }
+        }
+
         // ── Codama branch ──────────────────────────────────────────────────
         if (detectIDLFormat(data.idl as unknown) === 'codama') {
           const codamaIdl = data.idl as unknown as CodamaIDL
@@ -562,7 +594,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
     'build_instruction',
       'Build a serialized Solana transaction for a specific instruction. Returns a base58 legacy transaction string by default (pass `encoding: "base64"` for the modern Solana standard; pass the optional `txVersion` "v0" or "v1" for a versioned / Transaction v1 message). The result can be signed and submitted. Use list_instructions first to get the required accounts and args. IMPORTANT: For devnet/testnet you must set `network` (or pass `rpcUrl`) so the blockhash is fetched from the correct cluster — omitting both defaults to mainnet-beta and will embed a mainnet blockhash. If you omit `recentBlockhash`, the server fetches it via `network`/`rpcUrl`.',
     buildInstructionSchema,
-    async ({ secure, projectId, instruction, accounts, args, feePayer, recentBlockhash, network, rpcUrl, simulate, encoding, txVersion, txConfig }) => {
+    async ({ secure, projectId, instruction, accounts, args, feePayer, recentBlockhash, network, rpcUrl, simulate, encoding, txVersion, txConfig, remainingAccounts, namedRemainingAccounts }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.build_instruction, projectId })
         // Opt-in only: invalid combinations / the TX_V1_DISABLED kill switch fail fast with a clear message.
@@ -596,6 +628,8 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
             encoding,
             txVersion: tx.txVersion,
             txConfig: tx.txConfig,
+            ...(remainingAccounts ? { remainingAccounts } : {}),
+            ...(namedRemainingAccounts ? { namedRemainingAccounts } : {}),
           },
           data.programId,
           resolvedRpc,
@@ -616,6 +650,9 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           `**Wire format:** \`${result.wireFormat}\` (${describeWireFormat(result.wireFormat)})`,
           '',
           `Message: ${result.message}`,
+          ...(result.resolvedArgs && Object.keys(result.resolvedArgs).length
+            ? [`**Resolved arguments (raw values):** \`${JSON.stringify(result.resolvedArgs)}\``]
+            : []),
           `Estimated fee: ${result.estimatedFee} lamports`,
           `**Risk level:** \`${result.riskLevel}\` — ${result.riskReasons.join('; ')}`,
           ...(simulate
@@ -627,8 +664,11 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
                   : '`err:` null (success)',
                 ...(result.decodedError
                   ? [
-                      `**Decoded Anchor error:** \`${result.decodedError.name}\` (code ${result.decodedError.code}) — ${result.decodedError.msg}`,
+                      `**Decoded program error:** \`${result.decodedError.name}\` (code ${result.decodedError.code}) — ${result.decodedError.msg}`,
                     ]
+                  : []),
+                ...(result.simulationReturnData
+                  ? [`**Return data (base64):** \`${result.simulationReturnData.data}\``]
                   : []),
                 ...(result.simulationLogs?.length
                   ? ['Logs:', ...result.simulationLogs.map((l) => `  ${l}`)]
@@ -657,7 +697,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
     'simulate_instruction',
     'Preflight an instruction against the Solana RPC without signing. Builds the transaction internally (same as build_instruction), runs simulateTransaction with sigVerify=false, and returns success/failure, compute units, raw logs, and a decoded Anchor error (when the on-chain log matches the IDL `errors[]` table). Use this BEFORE asking the user to sign — it catches missing seeds, bad account states, and program-side guards without any wallet involvement.',
     simulateInstructionSchema,
-    async ({ secure, projectId, instruction, accounts, args, feePayer, network, rpcUrl, txVersion, txConfig }) => {
+    async ({ secure, projectId, instruction, accounts, args, feePayer, network, rpcUrl, txVersion, txConfig, remainingAccounts, namedRemainingAccounts }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.simulate_instruction, projectId })
         const tx = validateTxOptions({ txVersion, txConfig, env })
@@ -687,6 +727,8 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
             feePayer,
             txVersion: tx.txVersion,
             txConfig: tx.txConfig,
+            ...(remainingAccounts ? { remainingAccounts } : {}),
+            ...(namedRemainingAccounts ? { namedRemainingAccounts } : {}),
           },
           data.programId,
           resolvedRpc,
@@ -712,6 +754,10 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           } else {
             lines.push(`Raw: ${JSON.stringify(sim.err)}`)
           }
+        }
+        if (sim.returnData) {
+          lines.push('', `**Return data** (program \`${sim.returnData.programId}\`, base64): \`${sim.returnData.data}\``)
+          if (sim.decodedReturnData !== undefined) lines.push(`Decoded: \`${JSON.stringify(sim.decodedReturnData)}\``)
         }
         if (sim.logs.length > 0) {
           lines.push('', '**RPC logs:**', ...sim.logs.map((l) => `  ${l}`))
@@ -745,9 +791,11 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         }
 
         const isCodama = detectIDLFormat(data.idl as unknown) === 'codama'
-        const pdaAccounts = isCodama
-          ? listCodamaPdaAccounts(data.idl as unknown as CodamaIDL)
-          : listPdaAccounts(data.idl)
+        const pdaAccounts = isCodamaV2(data.idl)
+          ? listPdasV2(data.idl as unknown as CodamaV2IDL)
+          : isCodama
+            ? listCodamaPdaAccounts(data.idl as unknown as CodamaIDL)
+            : listPdaAccounts(data.idl)
 
         if (pdaAccounts.length === 0) {
           return {
@@ -813,7 +861,16 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         const { rpcUrl } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', env })
 
         let result
-        if (detectIDLFormat(data.idl as unknown) === 'codama') {
+        if (isCodamaV2(data.idl)) {
+          // Codama v2: `account` is a program PDA name, or (with `instruction`) an instruction account with a PDA default.
+          result = await derivePdaV2(
+            data.idl as unknown as CodamaV2IDL,
+            data.programId,
+            account,
+            seedValues as Record<string, unknown>,
+            instruction || undefined,
+          )
+        } else if (detectIDLFormat(data.idl as unknown) === 'codama') {
           // For Codama, `account` holds the PDA name (instruction is unused)
           result = await deriveCodamaPda(
             data.idl as unknown as CodamaIDL,
@@ -1080,16 +1137,33 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         }
 
         const rawBytes = Uint8Array.from(atob(rawInfo.data), (c) => c.charCodeAt(0))
-        const accountDef = await detectAccountType(rawBytes, data.idl)
 
         let parsedData: Record<string, unknown> | null = null
         let parseError: string | undefined
+        let accountDef: { name: string } | null = null
+        let valueLabels: Record<string, string> = {}
 
-        if (accountDef) {
-          try {
-            parsedData = deserializeAccountData(rawBytes, accountDef, data.idl)
-          } catch (e: any) {
-            parseError = e.message
+        if (isCodamaV2(data.idl)) {
+          const v2 = data.idl as unknown as CodamaV2IDL
+          const acc = detectAccountV2(rawBytes, v2)
+          if (acc) {
+            accountDef = { name: acc.identifier }
+            try {
+              parsedData = decodeAccountV2(rawBytes, acc, v2)
+              valueLabels = valueLabelsFor(acc, parsedData, rootCtx(v2))
+            } catch (e: any) {
+              parseError = e.message
+            }
+          }
+        } else {
+          const anchorDef = await detectAccountType(rawBytes, data.idl)
+          if (anchorDef) {
+            accountDef = anchorDef
+            try {
+              parsedData = deserializeAccountData(rawBytes, anchorDef, data.idl)
+            } catch (e: any) {
+              parseError = e.message
+            }
           }
         }
 
@@ -1108,6 +1182,9 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
 
         if (parsedData !== null) {
           lines.push('', '**Decoded Fields:**', '```json', JSON.stringify(parsedData, null, 2), '```')
+          if (Object.keys(valueLabels).length) {
+            lines.push('', '**Value labels:**', ...Object.entries(valueLabels).map(([k, v]) => `  - \`${k}\`: ${v}`))
+          }
         } else if (!parseError) {
           lines.push('', '_Account type not recognized — no IDL discriminator match._')
           lines.push(`Raw (base64): \`${rawInfo.data.slice(0, 64)}${rawInfo.data.length > 64 ? '…' : ''}\``)
@@ -1282,4 +1359,62 @@ export async function handleMcpRequest(
 
   await server.connect(transport)
   return transport.handleRequest(request)
+}
+
+// ── Codama v2 list_instructions renderer ─────────────────────────────────────
+
+function renderCodamaV2Instructions(idl: CodamaV2IDL): string[] {
+  const parts = buildCodamaV2SummaryParts(idl)
+  const out: string[] = [
+    `IDL: Codama spec ${parts.specVersion ?? '2'}. Integers are raw (fixed-point amounts: raw = value × base^scale); u64/u128 may be passed as strings.`,
+    '',
+  ]
+  for (const ix of parts.instructions) {
+    out.push(`## ${ix.name}`)
+    if (ix.status && ix.status.lifecycle !== 'live') out.push(`> Status: ${ix.status.lifecycle}${ix.status.message ? ` — ${ix.status.message}` : ''}`)
+    if (ix.docs.length) out.push(`> ${ix.docs.join(' ')}`)
+    if (ix.intent) out.push(`Intent: ${ix.intent}`)
+    out.push('')
+    if (ix.args.length) {
+      out.push('**Arguments:**')
+      for (const a of ix.args as any[]) {
+        const notes: string[] = []
+        if (!a.required) notes.push('optional')
+        if (a.source === 'extraArgument') notes.push('extra argument, not serialized')
+        if (a.fixedPoint) notes.push(`fixed-point raw integer: value = raw / ${a.fixedPoint.base}^${a.fixedPoint.scale}${a.fixedPoint.unit ? ` ${a.fixedPoint.unit}` : ''}`)
+        else if (a.unit) notes.push(`unit: ${a.unit}`)
+        if (a.dateTime) notes.push(`timestamp, ${a.dateTime.ticksPerSecond} ticks/s`)
+        if (a.duration) notes.push(`duration, ${a.duration.ticksPerSecond} ticks/s`)
+        if (a.defaultValue) notes.push(`default: ${a.defaultValue}`)
+        if (a.resolver) notes.push(`custom resolver "${a.resolver.name}" — you must pass it`)
+        if (a.valueLabels?.length) notes.push(`labels: ${a.valueLabels.map((l: any) => `${JSON.stringify(l.value)}=${l.label}`).join(', ')}`)
+        out.push(`  - \`${a.name}\`: ${a.type}${notes.length ? ` (${notes.join('; ')})` : ''}`)
+        if (a.fields?.length) for (const f of a.fields) out.push(`    - \`${f.name}\`: ${f.type}`)
+      }
+      out.push('')
+    }
+    if (ix.accounts.length) {
+      out.push('**Accounts:**')
+      for (const acc of ix.accounts as any[]) {
+        const flags = [
+          acc.isMut ? 'writable' : 'readonly',
+          acc.signer === 'either' ? 'signer: either' : acc.isSigner ? 'signer' : '',
+          acc.isOptional ? 'optional' : '',
+          acc.default ? `auto: ${acc.default}` : '',
+          acc.resolver ? `custom resolver "${acc.resolver.name}" — you must pass it` : '',
+        ].filter(Boolean).join(', ')
+        out.push(`  - \`${acc.name}\` [${flags}]`)
+      }
+      out.push('')
+    }
+    if (ix.remainingAccounts.length) {
+      out.push('**Named remaining accounts** (pass in `namedRemainingAccounts`):')
+      for (const r of ix.remainingAccounts as any[]) {
+        out.push(`  - \`${r.name}\` [${[r.isWritable ? 'writable' : 'readonly', r.isSigner ? 'signer' : '', r.isOptional ? 'optional' : 'required'].filter(Boolean).join(', ')}]`)
+      }
+      out.push('')
+    }
+    if (ix.returnData) out.push(`**Returns:** ${ix.returnData} (decoded by simulate_instruction)`, '')
+  }
+  return out
 }

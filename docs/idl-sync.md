@@ -340,7 +340,8 @@ Each row is one immutable IDL snapshot.
 | Column | Type | Notes |
 |---|---|---|
 | `idl_source` | TEXT | `pmp` \| `anchor` — which on-chain account sourced the IDL |
-| `idl_standard` | TEXT | `anchor` \| `codama` — the IDL JSON schema format |
+| `idl_standard` | TEXT | `anchor` \| `codama` — the IDL JSON schema format (kept correct for Codama by a trigger, migration 030) |
+| `idl_spec_version` | TEXT | Codama spec version (`1.x.y` / `2.x.y`) set by trigger from `$.version`; NULL for Anchor |
 | `idl_hash` | TEXT | SHA-256 for deduplication |
 | `version` | INTEGER | Auto-incrementing per project |
 

@@ -3,6 +3,7 @@ import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth'
 import { invalidateCache } from '../middleware/cache'
 import { uploadRateLimit } from '../middleware/rate-limit'
 import { validateIDL, parseIDL, detectIDLFormat } from '../services/idl-parser'
+import { detectIdlKind, codamaSpecVersion, isCodamaV2 } from '../services/codama-v2/detect'
 import { generateDocumentation } from '../services/doc-generator'
 import { autoSeedCategory } from '../services/program-auto-detect'
 import { identifyProgram, extractInstructionNames, extractAccountNames } from '../services/ai-categorization'
@@ -45,8 +46,12 @@ type Env = {
     SOLANA_MAINNET_RPC_URL?: string
     SOLANA_FALLBACK_RPC_URLS?: string
     SOLANA_MAINNET_FALLBACK_RPC_URLS?: string
+    /** '1' rejects Codama spec v2 IDLs at upload (kill switch). */
+    CODAMA_V2_DISABLED?: string
   }
 }
+
+const CODAMA_V2_DISABLED_ERROR = { error: 'Codama v2 IDLs are temporarily not accepted. Please try again later.', code: 'CODAMA_V2_DISABLED' }
 
 /** A Solana program ID is a canonical base58 string of exactly 32 bytes. */
 function isValidProgramId(value: unknown): value is string {
@@ -96,6 +101,53 @@ app.post('/check-program', uploadRateLimit, authMiddleware, async (c) => {
     if (rpcError) return rpcError
     console.error('Check program error:', err)
     return c.json({ error: 'Failed to check program' }, 500)
+  }
+})
+
+// Inspect an IDL without storing it: format (anchor / codama-v1 / codama-v2), spec version,
+// validation result. Used by the upload UI for its preview. Never modifies the IDL.
+app.post('/inspect', uploadRateLimit, authMiddleware, async (c) => {
+  try {
+    const body = await c.req.json<{ idl?: unknown }>()
+    if (!body?.idl || typeof body.idl !== 'object' || Array.isArray(body.idl)) {
+      return c.json({ error: 'Missing required field: idl (JSON object)' }, 400)
+    }
+    if (JSON.stringify(body.idl).length > MAX_IDL_SIZE) {
+      return c.json({ error: `IDL exceeds maximum size of ${MAX_IDL_SIZE / 1024 / 1024}MB` }, 400)
+    }
+    const kind = detectIdlKind(body.idl)
+    const validation = validateIDL(body.idl)
+    const errors = [...validation.errors]
+    if (kind === 'codama-v2' && c.env?.CODAMA_V2_DISABLED === '1') errors.unshift(CODAMA_V2_DISABLED_ERROR.error)
+    let programName: string | null = null
+    let version: string | null = null
+    let instructionCount = 0
+    let accountCount = 0
+    let errorCount = 0
+    if (validation.valid) {
+      const parsed = parseIDL(body.idl)
+      programName = parsed.programName
+      version = parsed.version
+      instructionCount = parsed.instructionCount
+      accountCount = parsed.accountCount
+      errorCount = parsed.errorCount
+    }
+    return c.json({
+      kind,
+      standard: kind === 'anchor' ? 'anchor' : 'codama',
+      specVersion: codamaSpecVersion(body.idl),
+      valid: errors.length === 0,
+      programName,
+      version,
+      instructionCount,
+      accountCount,
+      errorCount,
+      errors,
+      warnings: validation.warnings ?? [],
+    })
+  } catch (err) {
+    console.error('Inspect IDL error:', err)
+    return c.json({ error: 'Failed to inspect IDL', details: (err as Error).message }, 400)
   }
 })
 
@@ -165,6 +217,10 @@ app.post('/upload', uploadRateLimit, authMiddleware, async (c) => {
       }, 400)
     }
 
+    if (isCodamaV2(body.idl) && c.env?.CODAMA_V2_DISABLED === '1') {
+      return c.json(CODAMA_V2_DISABLED_ERROR, 503)
+    }
+
     let parsed = parseIDL(body.idl)
     const db = c.env?.DB
     const kv = c.env?.IDLS
@@ -219,6 +275,9 @@ app.post('/upload', uploadRateLimit, authMiddleware, async (c) => {
     }
     body.idl = resolved.value.idl
     idlStr = resolved.value.idlJson
+    if (isCodamaV2(body.idl) && c.env?.CODAMA_V2_DISABLED === '1') {
+      return c.json(CODAMA_V2_DISABLED_ERROR, 503)
+    }
     parsed = parseIDL(body.idl)
 
     // Create project
@@ -388,9 +447,12 @@ app.get('/:projectId', optionalAuthMiddleware, async (c) => {
     if (kv) {
       const cached = await kv.get(cacheKey)
       if (cached) {
+        const idl = JSON.parse(cached)
         return c.json({
           projectId,
-          idl: JSON.parse(cached),
+          idl,
+          idlKind: detectIdlKind(idl),
+          idlSpecVersion: codamaSpecVersion(idl),
           source: 'cache',
         })
       }
@@ -427,6 +489,8 @@ app.get('/:projectId', optionalAuthMiddleware, async (c) => {
       programId: result.program_id,
       version: result.version,
       idl: idlJson,
+      idlKind: detectIdlKind(idlJson),
+      idlSpecVersion: codamaSpecVersion(idlJson),
       cpiMd: result.cpi_md,
       createdAt: result.created_at,
     })
@@ -507,6 +571,9 @@ app.put('/:projectId', authMiddleware, async (c) => {
     }
     const { idlSource, warnings: provenanceWarnings, onChain } = resolved.value
     body.idl = resolved.value.idl
+    if (isCodamaV2(body.idl) && c.env?.CODAMA_V2_DISABLED === '1') {
+      return c.json(CODAMA_V2_DISABLED_ERROR, 503)
+    }
     const parsed = parseIDL(body.idl)
     const idlStr = resolved.value.idlJson
 

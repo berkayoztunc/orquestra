@@ -7,6 +7,12 @@ import type { AnchorIDL, CodamaIDL } from '../services/idl-parser'
 import { buildTransaction, validateBuildRequest, simulateRawTransaction, setBlockhashCacheDisabled } from '../services/tx-builder'
 import { resolveSolanaRpcUrl, rpcUrlHost, fetchAccountInfo, RpcUrlNotAllowedError } from '../utils/solana-rpc'
 import { derivePda, deriveCodamaPda } from '../services/pda'
+import { isCodamaV2 } from '../services/codama-v2/detect'
+import type { CodamaV2IDL } from '../services/codama-v2/types'
+import { derivePdaV2 } from '../services/codama-v2/pda'
+import { decodeAccountV2, detectAccountV2, valueLabelsFor } from '../services/codama-v2/accounts'
+import { MissingInputError } from '../services/codama-v2/instructions'
+import { rootCtx } from '../services/codama-v2/codec'
 import { detectAccountType, deserializeAccountData, detectCodamaAccountType, deserializeCodamaAccountData } from '../services/account-parser'
 import { queryProgramAccounts, normalizeProgramAccountsQuery } from '../services/program-accounts'
 import { generateDocumentation } from '../services/doc-generator'
@@ -937,6 +943,8 @@ app.get('/:projectId/instructions', async (c) => {
       projectId,
       programName: summary.programName,
       programId: summary.programId,
+      idlStandard: summary.idlStandard,
+      idlSpecVersion: summary.idlSpecVersion ?? null,
       instructions: summary.instructions,
       provenance: idlProvenance(await latestIdlSource(c.env?.DB, projectId)),
     })
@@ -1002,6 +1010,10 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
       txVersion?: string
       /** OPTIONAL, v1 only: { priorityFeeLamports?, computeUnitLimit?, loadedAccountsDataSizeLimit?, heapSize? }. */
       txConfig?: Record<string, unknown>
+      /** OPTIONAL extra account metas appended after the instruction's accounts. */
+      remainingAccounts?: Array<{ pubkey: string; isSigner?: boolean; isWritable?: boolean }>
+      /** OPTIONAL, Codama v2 only: named remaining-account groups declared by the instruction. */
+      namedRemainingAccounts?: Record<string, Array<string | { pubkey: string; isSigner?: boolean; isWritable?: boolean }>>
     }>()
 
     if (!body.accounts || !body.args || !body.feePayer) {
@@ -1029,15 +1041,23 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
       }
     }
 
-    const ix = getInstruction(data.idl, instructionName)
-    if (!ix) {
-      return c.json({ error: `Instruction "${instructionName}" not found` }, 404)
+    // Codama IDLs (v1 and v2) are validated inside buildTransaction against their own
+    // instruction model; the Anchor pre-validation below only understands Anchor IDLs.
+    const isCodama = detectIDLFormat(data.idl as unknown) === 'codama' || isCodamaV2(data.idl)
+    if (isCodama && isCodamaV2(data.idl) && (c.env as any)?.CODAMA_V2_DISABLED === '1') {
+      return c.json({ error: 'Codama v2 IDLs are temporarily disabled', code: 'CODAMA_V2_DISABLED' }, 503)
     }
+    if (!isCodama) {
+      const ix = getInstruction(data.idl, instructionName)
+      if (!ix) {
+        return c.json({ error: `Instruction "${instructionName}" not found` }, 404)
+      }
 
-    // Validate request
-    const validation = validateBuildRequest(ix, body.accounts, body.args, data.idl.types)
-    if (!validation.valid) {
-      return c.json({ error: 'Invalid build request', details: validation.errors }, 400)
+      // Validate request
+      const validation = validateBuildRequest(ix, body.accounts, body.args, data.idl.types)
+      if (!validation.valid) {
+        return c.json({ error: 'Invalid build request', details: validation.errors }, 400)
+      }
     }
 
     const { rpcUrl, cluster } = resolveSolanaRpcUrl({
@@ -1059,6 +1079,8 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
         encoding: body.encoding,
         txVersion: tx.txVersion,
         txConfig: tx.txConfig,
+        ...(isCodama && Array.isArray(body.remainingAccounts) ? { remainingAccounts: body.remainingAccounts } : {}),
+        ...(isCodama && body.namedRemainingAccounts && typeof body.namedRemainingAccounts === 'object' ? { namedRemainingAccounts: body.namedRemainingAccounts } : {}),
       },
       data.programId,
       rpcUrl,
@@ -1075,6 +1097,12 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
     }
     if (err instanceof TxOptionError) {
       return c.json({ error: err.message, code: err.code }, 400)
+    }
+    if (err instanceof MissingInputError) {
+      return c.json({ error: 'Invalid build request', details: [err.message], missing: { kind: err.kind, names: err.names } }, 400)
+    }
+    if (/^Instruction ".*" not found in Codama IDL/.test((err as Error).message)) {
+      return c.json({ error: `Instruction "${instructionName}" not found`, details: (err as Error).message }, 404)
     }
     return c.json({ error: 'Failed to build transaction', details: (err as Error).message }, 500)
   }
@@ -1120,6 +1148,12 @@ app.post('/:projectId/pda/derive', optionalAuthMiddleware, async (c) => {
     const data = await getProjectIDL(c.env?.DB, c.env?.IDLS, projectId, c.get('userId') as string | undefined)
     if (!data) {
       return c.json({ error: 'Project not found or not public' }, 404)
+    }
+
+    // ── Codama v2: program.pdas by name, or an instruction account's PDA default ──
+    if (isCodamaV2(data.idl)) {
+      const result = await derivePdaV2(data.idl as unknown as CodamaV2IDL, data.programId, account, seedValues, instruction || undefined)
+      return c.json(result)
     }
 
     // ── Codama branch: derive from program.pdas by PDA name ──────────────────
@@ -1186,8 +1220,23 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
     let accountTypeName: string | null = null
     let parsedData: Record<string, unknown> | null = null
     let parseError: string | undefined
+    let valueLabels: Record<string, string> | undefined
 
-    if (detectIDLFormat(data.idl as unknown) === 'codama') {
+    if (isCodamaV2(data.idl)) {
+      // ── Codama v2 branch ────────────────────────────────────────────────────
+      const v2 = data.idl as unknown as CodamaV2IDL
+      const accDef = detectAccountV2(rawBytes, v2)
+      if (accDef) {
+        accountTypeName = accDef.identifier
+        try {
+          parsedData = decodeAccountV2(rawBytes, accDef, v2)
+          const labels = valueLabelsFor(accDef, parsedData, rootCtx(v2))
+          if (Object.keys(labels).length) valueLabels = labels
+        } catch (parseErr) {
+          parseError = (parseErr as Error).message
+        }
+      }
+    } else if (detectIDLFormat(data.idl as unknown) === 'codama') {
       // ── Codama branch ───────────────────────────────────────────────────────
       const codamaIdl = data.idl as unknown as CodamaIDL
       const codamaAccDef = await detectCodamaAccountType(rawBytes, codamaIdl)
@@ -1224,6 +1273,7 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
       slot: rawInfo.slot,
       data: parsedData,
       raw: rawInfo.data,
+      ...(valueLabels ? { valueLabels } : {}),
       ...(parseError ? { parseError } : {}),
     })
   } catch (err) {

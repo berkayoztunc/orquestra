@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useToast } from '../components/Toast'
 import { buildTransaction } from '../api/client'
+import { type IdlKind, type FixedPointMeta, decimalToRaw, dateToTicks, isIntegerType, toIntegerString } from '../lib/codama-v2-input'
 
 interface FieldInfo {
   name: string
@@ -15,6 +16,32 @@ interface ArgInfo {
   isDefinedType?: boolean
   definedTypeName?: string | null
   fields?: FieldInfo[] | null
+  // ── Codama v2 (additive) ──
+  docs?: string[]
+  required?: boolean
+  serialized?: boolean
+  source?: 'data' | 'extraArgument'
+  defaultValue?: string | null
+  resolver?: { name: string } | null
+  label?: string | null
+  valueLabels?: Array<{ label: string; value: unknown }> | null
+  unit?: string | null
+  fixedPoint?: FixedPointMeta | null
+  dateTime?: { ticksPerSecond: number } | null
+  duration?: { ticksPerSecond: number } | null
+}
+
+interface AccountItem {
+  name: string
+  isMut: boolean
+  isSigner: boolean
+  isOptional: boolean
+  // ── Codama v2 (additive) ──
+  signer?: boolean | 'either'
+  docs?: string[]
+  default?: string | null
+  autoFilled?: boolean
+  resolver?: { name: string } | null
 }
 
 interface InstructionItem {
@@ -22,19 +49,20 @@ interface InstructionItem {
   docs?: string[]
   accountCount: number
   argCount: number
-  accounts: Array<{
-    name: string
-    isMut: boolean
-    isSigner: boolean
-    isOptional: boolean
-  }>
+  accounts: AccountItem[]
   args: ArgInfo[]
+  // ── Codama v2 (additive) ──
+  returnData?: string | null
+  remainingAccounts?: Array<{ name: string; isOptional: boolean; isSigner: boolean | 'either'; isWritable: boolean }>
+  intent?: string | null
+  status?: { lifecycle: string; message: string } | null
 }
 
 interface InstructionExplorerProps {
   projectId: string
   instructions: InstructionItem[]
   programId: string
+  idlKind?: IdlKind
 }
 
 function ensureDocs(docs: any): string[] {
@@ -48,17 +76,72 @@ function parseFieldValue(val: string, type: string): any {
   return val
 }
 
+/**
+ * Codama v2 argument input → API value. The API takes raw integers: fixed-point amounts are
+ * converted from the human decimal exactly, large integers are sent as strings, dates as ticks.
+ * Returns undefined when an optional argument is left empty (the IDL default then applies).
+ */
+function parseV2Value(arg: { type: string; required?: boolean; fixedPoint?: FixedPointMeta | null; dateTime?: { ticksPerSecond: number } | null }, raw: string, rawMode: boolean): any {
+  const val = raw.trim()
+  if (val === '') {
+    if (arg.required === false) return undefined
+    throw new Error('is required')
+  }
+  if (arg.fixedPoint && !rawMode) return decimalToRaw(val, arg.fixedPoint)
+  if (arg.dateTime) return dateToTicks(val, arg.dateTime.ticksPerSecond)
+  const base = arg.type.replace(/^Option<(.+)>$/, '$1')
+  if (base !== arg.type && (val === 'null' || val === 'none')) return null
+  if (isIntegerType(base) || arg.fixedPoint) return toIntegerString(val)
+  if (base === 'f32' || base === 'f64') {
+    const n = Number(val)
+    if (!Number.isFinite(n)) throw new Error(`"${val}" is not a number`)
+    return n
+  }
+  if (base === 'bool') return val === 'true' || val === '1'
+  if (/^[[{]/.test(val) || val === 'null') {
+    try {
+      return JSON.parse(val)
+    } catch {
+      throw new Error('is not valid JSON')
+    }
+  }
+  return val
+}
+
+/** Short human hints for a Codama v2 argument (units, fixed point, defaults, resolvers). */
+function argHints(arg: ArgInfo): string[] {
+  const hints: string[] = []
+  if (arg.source === 'extraArgument') hints.push('extra argument — not serialized')
+  if (arg.fixedPoint) hints.push(`fixed-point: ${arg.fixedPoint.base === 10 ? `${arg.fixedPoint.scale} decimals` : `scale ${arg.fixedPoint.scale}, base ${arg.fixedPoint.base}`}${arg.fixedPoint.unit ? ` ${arg.fixedPoint.unit}` : ''}`)
+  else if (arg.unit) hints.push(`unit: ${arg.unit}`)
+  if (arg.dateTime) hints.push('date/time (ISO date or raw ticks)')
+  if (arg.duration) hints.push(`duration in ticks (${arg.duration.ticksPerSecond}/s)`)
+  if (arg.defaultValue) hints.push(`default: ${arg.defaultValue}`)
+  if (arg.resolver) hints.push(`custom resolver "${arg.resolver.name}" — enter it yourself`)
+  if (arg.valueLabels?.length) hints.push(arg.valueLabels.map((l) => `${typeof l.value === 'object' ? JSON.stringify(l.value) : String(l.value)} = ${l.label}`).join(', '))
+  return hints
+}
+
+function isStructuredType(type: string): boolean {
+  return /^(Vec<|Option<.*[<{[]|\[|\(|HashMap<|HashSet<|\{)/.test(type) || /<.*>/.test(type.replace(/^Option<(.+)>$/, '$1'))
+}
+
 // ── Single accordion card ────────────────────────────────────────────────────
 function InstructionCard({
   ix,
   projectId,
+  idlKind,
 }: {
   ix: InstructionItem
   projectId: string
+  idlKind: IdlKind
 }): JSX.Element {
+  const isV2 = idlKind === 'codama-v2'
   const [open, setOpen] = useState(false)
   const [accountValues, setAccountValues] = useState<Record<string, string>>({})
   const [argValues, setArgValues] = useState<Record<string, string>>({})
+  const [rawMode, setRawMode] = useState<Record<string, boolean>>({})
+  const [remainingValues, setRemainingValues] = useState<Record<string, string>>({})
   const [feePayer, setFeePayer] = useState('')
   const [result, setResult] = useState<any>(null)
   const [isBuilding, setIsBuilding] = useState(false)
@@ -68,42 +151,20 @@ function InstructionCard({
   const endpoint = `/api/${projectId}/instructions/${ix.name}/build`
   const shortEndpoint = `/${ix.name}/build`
 
-  const handleBuild = async () => {
-    setIsBuilding(true)
-    try {
-      const parsedArgs: Record<string, any> = {}
-      for (const arg of ix.args) {
-        if (arg.isDefinedType && arg.fields) {
-          const structObj: Record<string, any> = {}
-          for (const field of arg.fields) {
-            const fieldKey = `${arg.name}.${field.name}`
-            structObj[field.name] = parseFieldValue(argValues[fieldKey] || '', field.type)
-          }
-          parsedArgs[arg.name] = structObj
-        } else {
-          parsedArgs[arg.name] = parseFieldValue(argValues[arg.name] || '', arg.type)
-        }
-      }
-      const data = await buildTransaction(projectId, ix.name, {
-        accounts: accountValues,
-        args: parsedArgs,
-        feePayer,
-      })
-      setResult(data)
-      showToast('Transaction built successfully', 'success')
-    } catch (err: any) {
-      showToast(
-        err.response?.data?.error || err.response?.data?.details?.join(', ') || 'Build failed',
-        'error',
-      )
-    } finally {
-      setIsBuilding(false)
-    }
-  }
-
-  const generateCurlSnippet = (): string => {
+  /** Request body pieces. `strict` throws on invalid input (build); otherwise invalid values are skipped (cURL preview). */
+  const buildRequestParts = (strict: boolean) => {
     const parsedArgs: Record<string, any> = {}
     for (const arg of ix.args) {
+      if (isV2) {
+        // Codama v2: nested values are typed as JSON in a single input; no per-field split.
+        try {
+          const v = parseV2Value(arg, argValues[arg.name] || '', !!rawMode[arg.name])
+          if (v !== undefined) parsedArgs[arg.name] = v
+        } catch (e: any) {
+          if (strict) throw new Error(`Argument "${arg.name}" ${e.message}`)
+        }
+        continue
+      }
       if (arg.isDefinedType && arg.fields) {
         const structObj: Record<string, any> = {}
         for (const field of arg.fields) {
@@ -114,7 +175,43 @@ function InstructionCard({
         parsedArgs[arg.name] = parseFieldValue(argValues[arg.name] || '', arg.type)
       }
     }
-    const body = JSON.stringify({ accounts: accountValues, args: parsedArgs, feePayer }, null, 2)
+    const accounts = Object.fromEntries(Object.entries(accountValues).filter(([, v]) => v.trim() !== '').map(([k, v]) => [k, v.trim()]))
+    const namedRemainingAccounts: Record<string, string[]> = {}
+    for (const group of ix.remainingAccounts ?? []) {
+      const list = (remainingValues[group.name] || '').split(/[\s,]+/).filter(Boolean)
+      if (list.length || !group.isOptional) namedRemainingAccounts[group.name] = list
+    }
+    return { accounts, args: parsedArgs, namedRemainingAccounts }
+  }
+
+  const handleBuild = async () => {
+    setIsBuilding(true)
+    try {
+      const parts = buildRequestParts(true)
+      const data = await buildTransaction(projectId, ix.name, {
+        accounts: parts.accounts,
+        args: parts.args,
+        feePayer,
+        ...(isV2 && Object.keys(parts.namedRemainingAccounts).length ? { namedRemainingAccounts: parts.namedRemainingAccounts } : {}),
+      })
+      setResult(data)
+      showToast('Transaction built successfully', 'success')
+    } catch (err: any) {
+      const details = err.response?.data?.details
+      showToast(
+        (Array.isArray(details) ? details.join(', ') : details) || err.response?.data?.error || err.message || 'Build failed',
+        'error',
+      )
+    } finally {
+      setIsBuilding(false)
+    }
+  }
+
+  const generateCurlSnippet = (): string => {
+    const parts = buildRequestParts(false)
+    const payload: Record<string, unknown> = { accounts: isV2 ? parts.accounts : accountValues, args: parts.args, feePayer }
+    if (isV2 && Object.keys(parts.namedRemainingAccounts).length) payload.namedRemainingAccounts = parts.namedRemainingAccounts
+    const body = JSON.stringify(payload, null, 2)
     return `curl -X POST ${apiBase}${endpoint} \\\n  -H "Content-Type: application/json" \\\n  -d '${body}'`
   }
 
@@ -151,6 +248,11 @@ function InstructionCard({
 
         {/* Badges: accounts & args */}
         <div className="flex items-center gap-2 flex-shrink-0">
+          {ix.status && ix.status.lifecycle !== 'live' && (
+            <span className="text-[11px] text-[#b75000] bg-[#b75000]/10 border border-[#b75000]/20 px-2 py-0.5 font-mono" title={ix.status.message || undefined}>
+              {ix.status.lifecycle}
+            </span>
+          )}
           {ix.accountCount > 0 && (
             <span className="text-[11px] text-sand-1100 bg-sand-100 px-2 py-0.5 font-mono">
               {ix.accountCount} acct
@@ -185,6 +287,15 @@ function InstructionCard({
           {docs.length > 0 && (
             <div className="px-5 py-3 bg-sand-50">
               <p className="text-sm text-sand-1200">{docs.join(' ')}</p>
+            </div>
+          )}
+          {(ix.intent || (ix.status && ix.status.lifecycle !== 'live') || ix.returnData) && (
+            <div className="px-5 py-3 bg-sand-50 border-t border-border-low space-y-1 text-xs text-sand-1200">
+              {ix.status && ix.status.lifecycle !== 'live' && (
+                <p><span className="font-semibold text-[#b75000]">Status: {ix.status.lifecycle}</span>{ix.status.message ? ` — ${ix.status.message}` : ''}</p>
+              )}
+              {ix.intent && <p><span className="font-semibold">Intent:</span> <span className="font-mono">{ix.intent}</span></p>}
+              {ix.returnData && <p><span className="font-semibold">Returns:</span> <span className="font-mono">{ix.returnData}</span> (shown when simulated)</p>}
             </div>
           )}
 
@@ -228,12 +339,18 @@ function InstructionCard({
                           {acc.isOptional && (
                             <span className="text-[10px] text-sand-1100 bg-sand-100 border border-border-low px-1.5">optional</span>
                           )}
+                          {acc.default && (
+                            <span className="text-[10px] text-sand-1100 bg-sand-100 border border-border-low px-1.5 truncate max-w-[160px]" title={`Filled automatically: ${acc.default}`}>auto</span>
+                          )}
+                          {acc.resolver && (
+                            <span className="text-[10px] text-[#b75000] bg-[#b75000]/10 px-1.5" title={`Computed by the program's custom resolver "${acc.resolver.name}" — enter it yourself`}>resolver</span>
+                          )}
                         </div>
                         <div className="flex items-center gap-1.5 flex-shrink-0">
                           <span className="font-mono text-[11px] text-sand-1100 bg-sand-100 border border-border-low px-1.5 py-0.5">pubkey</span>
                           {acc.isSigner && (
-                            <span className="text-[11px] font-semibold text-[#b75000] bg-[#b75000]/10 border border-[#b75000]/20 px-1.5 py-0.5" title="Signer required">
-                              signer
+                            <span className="text-[11px] font-semibold text-[#b75000] bg-[#b75000]/10 border border-[#b75000]/20 px-1.5 py-0.5" title={acc.signer === 'either' ? 'Signer unless it is a PDA' : 'Signer required'}>
+                              {acc.signer === 'either' ? 'signer?' : 'signer'}
                             </span>
                           )}
                           {acc.isMut && (
@@ -259,11 +376,17 @@ function InstructionCard({
                     {ix.args.map((arg) => (
                       <div key={arg.name}>
                         <div className="flex items-center justify-between px-3 py-2.5 border-b border-border-low">
-                          <span className="font-mono text-sm text-sand-1600">{arg.name}</span>
+                          <span className="font-mono text-sm text-sand-1600">
+                            {arg.name}
+                            {arg.required === false && <span className="ml-2 text-[10px] text-sand-1100 bg-sand-100 border border-border-low px-1.5">optional</span>}
+                          </span>
                           <span className="font-mono text-[11px] text-sand-1600 bg-sand-100 border border-border-low px-2 py-0.5">
                             {arg.definedTypeName || arg.type}
                           </span>
                         </div>
+                        {isV2 && argHints(arg).length > 0 && (
+                          <p className="px-3 py-1.5 text-[11px] text-sand-1100 border-b border-border-low bg-sand-50">{argHints(arg).join(' · ')}</p>
+                        )}
                         {arg.isDefinedType && arg.fields && arg.fields.length > 0 && (
                           <div className="bg-sand-50">
                             {arg.fields.map((field) => (
@@ -319,7 +442,7 @@ function InstructionCard({
                     <div key={acc.name} className="space-y-1">
                       <label className="flex items-center gap-2 text-xs font-mono text-sand-1200">
                         {acc.name}
-                        {!acc.isOptional && <span className="text-[#b75000]">*</span>}
+                        {!acc.isOptional && !acc.default && !acc.autoFilled && <span className="text-[#b75000]">*</span>}
                         {acc.isSigner && (
                           <span className="text-[10px] text-[#b75000] bg-[#b75000]/10 px-1.5">signer</span>
                         )}
@@ -331,7 +454,7 @@ function InstructionCard({
                         type="text"
                         value={accountValues[acc.name] || ''}
                         onChange={(e) => setAccountValues({ ...accountValues, [acc.name]: e.target.value })}
-                        placeholder={`${acc.isOptional ? '(optional) ' : ''}Public key...`}
+                        placeholder={acc.default ? `(auto: ${acc.default}) Public key...` : `${acc.isOptional ? '(optional) ' : ''}Public key...`}
                         className="input w-full text-sm font-mono"
                       />
                     </div>
@@ -344,6 +467,45 @@ function InstructionCard({
                 <div className="space-y-3">
                   <p className="text-xs font-semibold text-sand-1200 mb-2">Arguments</p>
                   {ix.args.map((arg) => {
+                    if (isV2) {
+                      const hints = argHints(arg)
+                      const structured = isStructuredType(arg.type) || !!arg.isDefinedType
+                      return (
+                        <div key={arg.name} className="space-y-1">
+                          <label className="flex flex-wrap items-center gap-1 text-xs font-mono text-sand-1200">
+                            {arg.label || arg.name}
+                            <span className="text-sand-1100">({arg.definedTypeName || arg.type})</span>
+                            {arg.required !== false && <span className="text-[#b75000]">*</span>}
+                            {arg.fixedPoint && (
+                              <button
+                                type="button"
+                                onClick={() => setRawMode({ ...rawMode, [arg.name]: !rawMode[arg.name] })}
+                                className="ml-auto text-[10px] text-sand-1100 border border-border-low px-1.5 hover:text-sand-1600"
+                                title="Switch between a decimal amount and the raw integer sent to the program"
+                              >
+                                {rawMode[arg.name] ? 'raw integer' : `decimal${arg.fixedPoint.unit ? ` ${arg.fixedPoint.unit}` : ''}`}
+                              </button>
+                            )}
+                          </label>
+                          <input
+                            type="text"
+                            value={argValues[arg.name] || ''}
+                            onChange={(e) => setArgValues({ ...argValues, [arg.name]: e.target.value })}
+                            placeholder={
+                              arg.fixedPoint && !rawMode[arg.name]
+                                ? `e.g. 1.5${arg.fixedPoint.unit ? ` ${arg.fixedPoint.unit}` : ''}`
+                                : structured
+                                  ? 'JSON value, e.g. {"variant": …} or [ … ]'
+                                  : arg.required === false
+                                    ? '(optional) leave empty for the default'
+                                    : `${arg.type} value...`
+                            }
+                            className="input w-full text-sm font-mono"
+                          />
+                          {hints.length > 0 && <p className="text-[11px] text-sand-1100">{hints.join(' · ')}</p>}
+                        </div>
+                      )
+                    }
                     if (arg.isDefinedType && arg.fields && arg.fields.length > 0) {
                       return (
                         <div key={arg.name} className="overflow-hidden bg-sand-50 border border-border-low">
@@ -391,6 +553,30 @@ function InstructionCard({
                       </div>
                     )
                   })}
+                </div>
+              )}
+
+              {/* Named remaining accounts (Codama v2) */}
+              {isV2 && (ix.remainingAccounts ?? []).length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-sand-1200 mb-2">Remaining accounts</p>
+                  {(ix.remainingAccounts ?? []).map((group) => (
+                    <div key={group.name} className="space-y-1">
+                      <label className="flex items-center gap-2 text-xs font-mono text-sand-1200">
+                        {group.name}
+                        {!group.isOptional && <span className="text-[#b75000]">*</span>}
+                        {group.isSigner && <span className="text-[10px] text-[#b75000] bg-[#b75000]/10 px-1.5">signer</span>}
+                        {group.isWritable && <span className="text-[10px] text-sand-1500 bg-sand-100 px-1.5">mut</span>}
+                      </label>
+                      <input
+                        type="text"
+                        value={remainingValues[group.name] || ''}
+                        onChange={(e) => setRemainingValues({ ...remainingValues, [group.name]: e.target.value })}
+                        placeholder="Public keys, separated by commas"
+                        className="input w-full text-sm font-mono"
+                      />
+                    </div>
+                  ))}
                 </div>
               )}
 
@@ -451,7 +637,7 @@ function InstructionCard({
                       <span className="font-mono text-[11px] font-bold text-sand-1600 bg-sand-100 border border-border-medium px-2 py-0.5">
                         200 OK
                       </span>
-                      <span className="text-xs text-sand-1100">Transaction built</span>
+                      <span className="text-xs text-sand-1100">{result.intent || 'Transaction built'}</span>
                     </div>
                     <button
                       onClick={() => {
@@ -480,6 +666,7 @@ function InstructionCard({
 export default function InstructionExplorer({
   projectId,
   instructions,
+  idlKind = 'anchor',
 }: InstructionExplorerProps): JSX.Element {
   if (instructions.length === 0) {
     return (
@@ -492,7 +679,7 @@ export default function InstructionExplorer({
   return (
     <div className="space-y-2">
       {instructions.map((ix) => (
-        <InstructionCard key={ix.name} ix={ix} projectId={projectId} />
+        <InstructionCard key={ix.name} ix={ix} projectId={projectId} idlKind={idlKind} />
       ))}
     </div>
   )

@@ -6,6 +6,9 @@
 import type { AnchorIDL, CodamaIDL, CodamaInstructionAccount } from './idl-parser'
 import { resolveType, extractPDASeeds, getDefinedTypeName, resolveDefinedType, resolveAccountFields, resolveEventFields, normalizeAccountMeta, normalizeField, detectIDLFormat, getCodamaUserArgs, resolveCodamaType } from './idl-parser'
 import { listPdaAccounts, listCodamaPdaAccounts } from './pda'
+import { isCodamaV2 } from './codama-v2/detect'
+import type { CodamaV2IDL } from './codama-v2/types'
+import { buildCodamaV2SummaryParts } from './codama-v2/summary'
 
 export interface GeneratedDocs {
   full: string           // Complete markdown documentation
@@ -30,6 +33,9 @@ export function generateDocumentation(
   projectSlug: string,
   cpiMd?: string | null,
 ): GeneratedDocs {
+  if (isCodamaV2(idl)) {
+    return generateCodamaV2Documentation(idl as unknown as CodamaV2IDL, programId, apiBaseUrl, projectSlug, cpiMd)
+  }
   if (detectIDLFormat(idl) === 'codama') {
     return generateCodamaDocumentation(idl as CodamaIDL, programId, apiBaseUrl, projectSlug, cpiMd)
   }
@@ -755,4 +761,195 @@ function generateCodamaPdaDocs(
   }
 
   return md.trimEnd()
+}
+
+// ─── Codama v2 doc generator ───────────────────────────────────────────────
+
+function mdCell(s: unknown): string {
+  return String(s ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ')
+}
+
+function argHints(a: Record<string, any>): string {
+  const hints: string[] = []
+  if (a.fixedPoint) hints.push(`fixed-point: raw integer, value = raw / ${a.fixedPoint.base}^${a.fixedPoint.scale}${a.fixedPoint.unit ? ` ${a.fixedPoint.unit}` : ''}`)
+  else if (a.unit) hints.push(`unit: ${a.unit}`)
+  if (a.dateTime) hints.push(`timestamp (${a.dateTime.ticksPerSecond} ticks/s)`)
+  if (a.duration) hints.push(`duration (${a.duration.ticksPerSecond} ticks/s)`)
+  if (a.accountLink) hints.push(`address of a \`${a.accountLink}\` account`)
+  if (a.source === 'extraArgument') hints.push('extra argument — not serialized')
+  if (a.resolver) hints.push(`computed by custom resolver \`${a.resolver.name}\` — must be passed`)
+  if (a.defaultValue) hints.push(`default: \`${a.defaultValue}\``)
+  return hints.join('; ')
+}
+
+function generateCodamaV2Documentation(
+  idl: CodamaV2IDL,
+  programId: string,
+  apiBaseUrl: string,
+  projectSlug: string,
+  cpiMd?: string | null,
+): GeneratedDocs {
+  const api = normalizeApiBaseUrl(apiBaseUrl)
+  const base = `${api}/${projectSlug}`
+  const prog = idl.program
+  const parts = buildCodamaV2SummaryParts(idl)
+
+  const overview = `# ${prog.identifier}
+
+> Auto-generated documentation from a Codama v2 IDL
+
+**Program ID:** \`${prog.publicKey || programId}\`  
+**Version:** ${prog.version || 'unknown'}  
+**Standard:** Codama (spec ${parts.specVersion ?? '2'})  
+**API Base:** \`${base}\`
+${prog.docs ? `\n${typeof prog.docs === 'string' ? prog.docs : (prog.docs as any).content ?? ''}\n` : ''}
+## Summary
+
+| Item | Count |
+|------|-------|
+| Instructions | ${parts.instructions.length} |
+| Accounts | ${parts.accounts.length} |
+| Types | ${parts.types.length} |
+| Errors | ${parts.errors.length} |
+| PDAs | ${(prog.pdas ?? []).length} |
+
+## API Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | \`${base}/instructions\` | List all instructions |
+| GET | \`${base}/instructions/:name\` | Get a single instruction |
+| POST | \`${base}/instructions/:name/build\` | Build a transaction |
+| GET | \`${base}/pda\` | List all PDA-derivable accounts with seed schemas |
+| POST | \`${base}/pda/derive\` | Derive a PDA address from seed values |
+| POST | \`${base}/program-accounts/query\` | Query program-owned accounts |
+| GET | \`${base}/accounts\` | List all account types |
+| GET | \`${base}/errors\` | List all error codes |
+| GET | \`${base}/types\` | List all custom types |
+| GET | \`${base}/docs\` | Full documentation (this content) |
+
+## Value conventions
+
+- Integers: numbers or decimal strings (use strings above 2^53).
+- Fixed-point amounts: always the **raw integer** (\`raw = value × base^scale\`).
+- Dates and durations: raw integer ticks.
+- Enums: the variant name, or \`{ "<variant>": data }\`.
+- Bytes: base64.
+- Options: \`null\` for none.`
+
+  let instructions = '## Instructions\n\n'
+  if (!parts.instructions.length) instructions += 'No instructions defined.'
+  for (const ix of parts.instructions) {
+    instructions += `### \`${ix.name}\`\n\n`
+    if (ix.status && ix.status.lifecycle !== 'live') instructions += `> **Status:** ${ix.status.lifecycle}${ix.status.message ? ` — ${ix.status.message}` : ''}\n\n`
+    if (ix.docs.length) instructions += `${ix.docs.join('\n')}\n\n`
+    if (ix.intent) instructions += `**Intent:** ${ix.intent}\n\n`
+    instructions += `**Endpoint:** \`POST ${base}/instructions/${ix.name}/build\`\n\n`
+    const allAccounts = (prog.instructions ?? []).find((i) => i.identifier === ix.name)?.accounts ?? []
+    if (allAccounts.length) {
+      instructions += '#### Accounts\n\n| Name | Writable | Signer | Optional | Default |\n|------|----------|--------|----------|---------|\n'
+      for (const acc of allAccounts) {
+        const signer = acc.isSigner === 'either' ? 'either' : acc.isSigner ? '✅' : '❌'
+        const resolver = (acc.plugins ?? []).find((p) => p.namespace === 'codama.resolver') as any
+        const def = acc.defaultValue
+          ? ix.accounts.find((a) => a.name === acc.identifier)?.default ?? (acc.defaultValue.kind === 'publicKeyValueNode' ? acc.defaultValue.publicKey : acc.defaultValue.kind)
+          : resolver ? `resolver \`${resolver.payload?.name}\` (pass it)` : '-'
+        instructions += `| \`${acc.identifier}\` | ${acc.isWritable ? '✅' : '❌'} | ${signer} | ${acc.isOptional ? '✅' : '❌'} | ${mdCell(def)} |\n`
+      }
+      instructions += '\n'
+    }
+    if (ix.remainingAccounts.length) {
+      instructions += '#### Remaining accounts\n\nPass them in `namedRemainingAccounts`.\n\n| Name | Signer | Writable | Optional |\n|------|--------|----------|----------|\n'
+      for (const r of ix.remainingAccounts) instructions += `| \`${r.name}\` | ${r.isSigner === 'either' ? 'either' : r.isSigner ? '✅' : '❌'} | ${r.isWritable ? '✅' : '❌'} | ${r.isOptional ? '✅' : '❌'} |\n`
+      instructions += '\n'
+    }
+    if (ix.args.length) {
+      instructions += '#### Arguments\n\n| Name | Type | Required | Notes |\n|------|------|----------|-------|\n'
+      for (const a of ix.args) instructions += `| \`${a.name}\` | \`${mdCell(a.type)}\` | ${a.required ? '✅' : '❌'} | ${mdCell(argHints(a as any))} |\n`
+      instructions += '\n'
+    }
+    if (ix.returnData) instructions += `**Returns:** \`${ix.returnData}\` (decoded from simulation return data)\n\n`
+    instructions += '#### Example\n\n```bash\n'
+    instructions += `curl -X POST ${base}/instructions/${ix.name}/build \\\n  -H "Content-Type: application/json" \\\n  -d '{\n`
+    const userAccounts = ix.accounts.filter((a) => !a.default)
+    if (userAccounts.length) instructions += `    "accounts": {\n${userAccounts.map((a) => `      "${a.name}": "<pubkey>"`).join(',\n')}\n    },\n`
+    const requiredArgs = ix.args.filter((a) => a.required)
+    if (requiredArgs.length) instructions += `    "args": {\n${requiredArgs.map((a) => `      "${a.name}": <${a.type}>`).join(',\n')}\n    },\n`
+    instructions += '    "feePayer": "<your_pubkey>"\n  }\'\n```\n\n'
+  }
+
+  let accounts = '## Account Types\n\n'
+  if (!parts.accounts.length) accounts += 'No account types defined.'
+  for (const acc of parts.accounts) {
+    accounts += `### \`${acc.name}\`\n\n`
+    if (acc.docs.length) accounts += `${acc.docs.join('\n')}\n\n`
+    if (acc.discriminatorKind !== 'none') accounts += `**Discriminator:** ${acc.discriminatorKind} \`${acc.discriminatorValue ?? ''}\`${acc.size != null ? `  \n**Size:** ${acc.size} bytes` : ''}\n\n`
+    if (acc.fields.length) {
+      accounts += '| Field | Type | Notes |\n|-------|------|-------|\n'
+      for (const f of acc.fields) accounts += `| \`${f.name}\` | \`${mdCell(f.type)}\` | ${mdCell(argHints(f as any))} |\n`
+      accounts += '\n'
+    }
+  }
+
+  let types = '## Types\n\n'
+  if (!parts.types.length) types += 'No custom types defined.'
+  for (const t of parts.types) {
+    types += `### \`${t.name}\`\n\n`
+    if (t.kind === 'struct' && t.fields.length) {
+      types += '| Field | Type |\n|-------|------|\n'
+      for (const f of t.fields) types += `| \`${f.name}\` | \`${mdCell(f.type)}\` |\n`
+      types += '\n'
+    } else if (t.kind === 'enum') {
+      types += '**Kind:** enum\n\n| Variant | Data |\n|---------|------|\n'
+      for (const v of (t as any).variants ?? []) types += `| \`${v.name}\` | ${v.type ? `\`${mdCell(v.type)}\`` : '-'} |\n`
+      types += '\n'
+    } else {
+      types += `**Type:** \`${mdCell((t as any).type ?? t.kind)}\`\n\n`
+    }
+  }
+
+  let errors = '## Error Codes\n\n'
+  if (!parts.errors.length) errors += 'No custom errors defined.'
+  else {
+    errors += '| Code | Name | Message |\n|------|------|----------|\n'
+    for (const e of parts.errors) errors += `| ${e.code} | \`${e.name}\` | ${mdCell(e.msg)} |\n`
+  }
+
+  let events = ''
+  if (parts.events.length) {
+    events = '## Events\n\n'
+    for (const e of parts.events) {
+      events += `### \`${e.name}\`\n\n`
+      if (e.fields.length) {
+        events += '| Field | Type |\n|-------|------|\n'
+        for (const f of e.fields) events += `| \`${f.name}\` | \`${mdCell(f.type)}\` |\n`
+        events += '\n'
+      }
+    }
+  }
+
+  const pdaEntries = parts.pdaAccounts.filter((p) => p.instruction === '')
+  let pdaAccounts = '## PDA-Derivable Accounts\n\n'
+  if (!pdaEntries.length) pdaAccounts += 'No PDA-derivable accounts defined.'
+  else {
+    pdaAccounts += `**List endpoint:** \`GET ${base}/pda\`  \n**Derive endpoint:** \`POST ${base}/pda/derive\`\n\n`
+    for (const entry of pdaEntries) {
+      pdaAccounts += `### \`${entry.account}\`\n\n| # | Seed Kind | Name/Value |\n|---|-----------|------------|\n`
+      entry.seeds.forEach((seed, i) => {
+        if (seed.kind === 'const') pdaAccounts += `| ${i + 1} | constant | \`${seed.description === 'program_id' ? '(program ID)' : mdCell(seed.description || '(empty)')}\` |\n`
+        else pdaAccounts += `| ${i + 1} | variable | \`${seed.name}\` (\`${seed.type ?? '-'}\`) |\n`
+      })
+      pdaAccounts += '\n'
+    }
+    pdaAccounts = pdaAccounts.trimEnd()
+  }
+
+  const programAccounts = generateProgramAccountsDocs(parts.accounts.map((a) => a.name), api, projectSlug)
+
+  const sections = [overview, pdaAccounts, programAccounts, instructions, accounts, types, errors]
+  if (events) sections.push(events)
+  let full = sections.join('\n\n---\n\n')
+  if (cpiMd) full += `\n\n---\n\n## CPI Integration\n\n${cpiMd}`
+
+  return { full, instructions, accounts, errors, events, types, overview, pdaAccounts, programAccounts }
 }

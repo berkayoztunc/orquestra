@@ -8,6 +8,7 @@ export function deriveIdlProgramName(idl: any, programId: string): string {
     (typeof idl?.name === 'string' && idl.name) ||
     (typeof idl?.metadata?.name === 'string' && idl.metadata.name) ||
     (typeof idl?.program?.name === 'string' && idl.program.name) ||
+    (typeof idl?.program?.identifier === 'string' && idl.program.identifier) || // Codama v2
     programId
   ).trim() || programId
 }

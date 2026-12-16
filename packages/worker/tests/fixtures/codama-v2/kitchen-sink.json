@@ -1,0 +1,989 @@
+{
+  "kind": "rootNode",
+  "standard": "codama",
+  "version": "2.0.0",
+  "program": {
+    "kind": "programNode",
+    "identifier": "kitchenSink",
+    "publicKey": "D9Hti4CZ1QM1VMiq2Dcrw9iBugUJBLwbrif4XuLV46eJ",
+    "version": "0.1.0",
+    "docs": "Synthetic program exercising every Codama v2 feature Orquestra supports.",
+    "plugins": [
+      {
+        "kind": "pluginNode",
+        "namespace": "anchor"
+      }
+    ],
+    "accounts": [
+      {
+        "kind": "accountNode",
+        "identifier": "vault",
+        "docs": "A token vault.",
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "discriminator",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "bytesTypeNode",
+                "transforms": [
+                  {
+                    "kind": "fixedSizeTransformNode",
+                    "size": 8
+                  }
+                ]
+              },
+              "defaultValue": {
+                "kind": "bytesValueNode",
+                "data": "d308e82b02987577",
+                "encoding": "base16"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "authority",
+              "type": {
+                "kind": "publicKeyTypeNode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "mint",
+              "type": {
+                "kind": "publicKeyTypeNode",
+                "accountLink": {
+                  "kind": "accountLinkNode",
+                  "identifier": "mintState"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "balance",
+              "type": {
+                "kind": "fixedPointTypeNode",
+                "scale": 6,
+                "unit": "USDC",
+                "number": {
+                  "kind": "integerTypeNode",
+                  "format": "u64"
+                }
+              },
+              "display": {
+                "kind": "structFieldDisplayNode",
+                "label": "Balance",
+                "valueLabels": [
+                  {
+                    "kind": "valueLabelDisplayNode",
+                    "label": "Empty",
+                    "value": {
+                      "kind": "integerValueNode",
+                      "value": "0"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "createdAt",
+              "type": {
+                "kind": "dateTimeTypeNode",
+                "number": {
+                  "kind": "integerTypeNode",
+                  "format": "i64"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "lockup",
+              "type": {
+                "kind": "durationTypeNode",
+                "ticksPerSecond": 1000,
+                "number": {
+                  "kind": "integerTypeNode",
+                  "format": "u32"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "state",
+              "type": {
+                "kind": "definedTypeLinkNode",
+                "identifier": "vaultState"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "label",
+              "type": {
+                "kind": "stringTypeNode",
+                "encoding": "utf8",
+                "transforms": [
+                  {
+                    "kind": "fixedSizeTransformNode",
+                    "size": 16
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "bump",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "reserved",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8",
+                "transforms": [
+                  {
+                    "kind": "postOffsetTransformNode",
+                    "offset": 3,
+                    "strategy": "padded"
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "delegates",
+              "type": {
+                "kind": "arrayTypeNode",
+                "item": {
+                  "kind": "publicKeyTypeNode"
+                },
+                "count": {
+                  "kind": "sentinelCountNode",
+                  "sentinel": {
+                    "kind": "constantValueNode",
+                    "type": {
+                      "kind": "publicKeyTypeNode"
+                    },
+                    "value": {
+                      "kind": "publicKeyValueNode",
+                      "publicKey": "11111111111111111111111111111111"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "path": "discriminator",
+            "offset": 0
+          }
+        ]
+      },
+      {
+        "kind": "accountNode",
+        "identifier": "mintState",
+        "size": 9,
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "supply",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u64"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "decimals",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8"
+              }
+            }
+          ]
+        },
+        "discriminators": [
+          {
+            "kind": "sizeDiscriminatorNode",
+            "size": 9
+          }
+        ]
+      },
+      {
+        "kind": "accountNode",
+        "identifier": "counter",
+        "data": {
+          "kind": "definedTypeLinkNode",
+          "identifier": "counterData"
+        },
+        "discriminators": [
+          {
+            "kind": "constantDiscriminatorNode",
+            "offset": 0,
+            "constant": {
+              "kind": "constantValueNode",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u16",
+                "endian": "be"
+              },
+              "value": {
+                "kind": "integerValueNode",
+                "value": "51966"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "instructions": [
+      {
+        "kind": "instructionNode",
+        "identifier": "deposit",
+        "docs": "Deposit tokens into a vault.",
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "owner",
+            "isWritable": true,
+            "isSigner": true,
+            "defaultValue": {
+              "kind": "identityValueNode"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "vault",
+            "isWritable": true,
+            "isSigner": false,
+            "accountLink": {
+              "kind": "accountLinkNode",
+              "identifier": "vault"
+            },
+            "defaultValue": {
+              "kind": "pdaValueNode",
+              "pda": {
+                "kind": "pdaLinkNode",
+                "identifier": "vault"
+              },
+              "seeds": [
+                {
+                  "kind": "pdaSeedValueNode",
+                  "identifier": "owner",
+                  "value": {
+                    "kind": "accountValueNode",
+                    "identifier": "owner"
+                  }
+                },
+                {
+                  "kind": "pdaSeedValueNode",
+                  "identifier": "vaultId",
+                  "value": {
+                    "kind": "dataValueNode",
+                    "path": "vaultId"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "mint",
+            "isWritable": false,
+            "isSigner": false,
+            "accountLink": {
+              "kind": "accountLinkNode",
+              "identifier": "mintState"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "feeReceiver",
+            "isWritable": true,
+            "isSigner": false,
+            "isOptional": true,
+            "defaultValue": {
+              "kind": "conditionalValueNode",
+              "condition": {
+                "kind": "dataValueNode",
+                "path": "withFee"
+              },
+              "value": {
+                "kind": "booleanValueNode",
+                "boolean": true
+              },
+              "ifTrue": {
+                "kind": "publicKeyValueNode",
+                "publicKey": "Fee1111111111111111111111111111111111111111"
+              }
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "oracle",
+            "isWritable": false,
+            "isSigner": false,
+            "plugins": [
+              {
+                "kind": "pluginNode",
+                "namespace": "codama.resolver",
+                "payload": {
+                  "name": "resolveOracle",
+                  "dependsOn": [
+                    "accounts.mint"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "systemProgram",
+            "isWritable": false,
+            "isSigner": false,
+            "defaultValue": {
+              "kind": "publicKeyValueNode",
+              "publicKey": "11111111111111111111111111111111"
+            }
+          },
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "program",
+            "isWritable": false,
+            "isSigner": false,
+            "defaultValue": {
+              "kind": "programIdValueNode"
+            }
+          }
+        ],
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "discriminator",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8"
+              },
+              "defaultValue": {
+                "kind": "integerValueNode",
+                "value": "7"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "vaultId",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u16"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "amount",
+              "docs": "Amount in raw units.",
+              "type": {
+                "kind": "fixedPointTypeNode",
+                "scale": 6,
+                "unit": "USDC",
+                "number": {
+                  "kind": "integerTypeNode",
+                  "format": "u64"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "bump",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8"
+              },
+              "defaultValue": {
+                "kind": "injectedValueNode",
+                "key": "bump"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "decimals",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8"
+              },
+              "defaultValue": {
+                "kind": "accountDataValueNode",
+                "account": "mint",
+                "path": "decimals"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "withFee",
+              "type": {
+                "kind": "booleanTypeNode",
+                "size": {
+                  "kind": "integerTypeNode",
+                  "format": "u8"
+                }
+              },
+              "defaultValue": {
+                "kind": "booleanValueNode",
+                "boolean": false
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "memo",
+              "type": {
+                "kind": "optionTypeNode",
+                "prefix": {
+                  "kind": "integerTypeNode",
+                  "format": "u8"
+                },
+                "item": {
+                  "kind": "stringTypeNode",
+                  "encoding": "utf8",
+                  "transforms": [
+                    {
+                      "kind": "sizePrefixTransformNode",
+                      "prefix": {
+                        "kind": "integerTypeNode",
+                        "format": "u32"
+                      }
+                    }
+                  ]
+                }
+              },
+              "defaultValue": {
+                "kind": "noneValueNode"
+              }
+            }
+          ]
+        },
+        "returnData": {
+          "kind": "integerTypeNode",
+          "format": "u64"
+        },
+        "remainingAccounts": [
+          {
+            "kind": "instructionRemainingAccountsNode",
+            "identifier": "signers",
+            "isOptional": true,
+            "isSigner": true
+          }
+        ],
+        "discriminators": [
+          {
+            "kind": "fieldDiscriminatorNode",
+            "path": "discriminator",
+            "offset": 0
+          },
+          {
+            "kind": "constantDiscriminatorNode",
+            "offset": 0,
+            "constant": {
+              "kind": "constantValueNode",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8"
+              },
+              "value": {
+                "kind": "integerValueNode",
+                "value": "7"
+              }
+            }
+          }
+        ],
+        "provides": [
+          {
+            "kind": "providedNode",
+            "identifier": "bump",
+            "node": {
+              "kind": "accountBumpValueNode",
+              "identifier": "vault"
+            }
+          }
+        ],
+        "display": {
+          "kind": "instructionDisplayNode",
+          "interpolatedIntent": "Deposit ${data.amount} into ${accounts.vault}"
+        },
+        "plugins": [
+          {
+            "kind": "pluginNode",
+            "namespace": "codama.extraArgument",
+            "payload": {
+              "identifier": "slippageBps",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u16"
+              },
+              "defaultValue": {
+                "kind": "integerValueNode",
+                "value": "50"
+              },
+              "docs": "Client-side slippage."
+            }
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "identifier": "configure",
+        "status": {
+          "kind": "instructionStatusNode",
+          "lifecycle": "deprecated",
+          "message": "Use configureV2."
+        },
+        "accounts": [
+          {
+            "kind": "instructionAccountNode",
+            "identifier": "authority",
+            "isWritable": false,
+            "isSigner": true
+          }
+        ],
+        "data": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "magic",
+              "defaultValueStrategy": "omitted",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u32",
+                "endian": "be"
+              },
+              "defaultValue": {
+                "kind": "integerValueNode",
+                "value": "3405691582"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "mode",
+              "type": {
+                "kind": "definedTypeLinkNode",
+                "identifier": "mode"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "ratio",
+              "type": {
+                "kind": "floatTypeNode",
+                "format": "f32",
+                "endian": "be"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "count",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "shortU16"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "big",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "i128"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "tags",
+              "type": {
+                "kind": "setTypeNode",
+                "item": {
+                  "kind": "integerTypeNode",
+                  "format": "u8"
+                },
+                "count": {
+                  "kind": "prefixedCountNode",
+                  "prefix": {
+                    "kind": "integerTypeNode",
+                    "format": "u16"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "weights",
+              "type": {
+                "kind": "mapTypeNode",
+                "key": {
+                  "kind": "stringTypeNode",
+                  "encoding": "utf8",
+                  "transforms": [
+                    {
+                      "kind": "sizePrefixTransformNode",
+                      "prefix": {
+                        "kind": "integerTypeNode",
+                        "format": "u8"
+                      }
+                    }
+                  ]
+                },
+                "value": {
+                  "kind": "integerTypeNode",
+                  "format": "u16"
+                },
+                "count": {
+                  "kind": "prefixedCountNode",
+                  "prefix": {
+                    "kind": "integerTypeNode",
+                    "format": "u32"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "delegate",
+              "type": {
+                "kind": "zeroableOptionTypeNode",
+                "item": {
+                  "kind": "publicKeyTypeNode"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "limit",
+              "type": {
+                "kind": "zeroableOptionTypeNode",
+                "item": {
+                  "kind": "integerTypeNode",
+                  "format": "u32"
+                },
+                "zeroValue": {
+                  "kind": "constantValueNode",
+                  "type": {
+                    "kind": "integerTypeNode",
+                    "format": "u32"
+                  },
+                  "value": {
+                    "kind": "integerValueNode",
+                    "value": "4294967295"
+                  }
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "flag",
+              "type": {
+                "kind": "booleanTypeNode",
+                "size": {
+                  "kind": "integerTypeNode",
+                  "format": "u32"
+                }
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "header",
+              "type": {
+                "kind": "bytesTypeNode",
+                "transforms": [
+                  {
+                    "kind": "sentinelTransformNode",
+                    "sentinel": {
+                      "kind": "constantValueNode",
+                      "type": {
+                        "kind": "integerTypeNode",
+                        "format": "u8"
+                      },
+                      "value": {
+                        "kind": "integerValueNode",
+                        "value": "255"
+                      }
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "tagged",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u16",
+                "transforms": [
+                  {
+                    "kind": "hiddenPrefixTransformNode",
+                    "prefix": [
+                      {
+                        "kind": "constantValueNode",
+                        "type": {
+                          "kind": "stringTypeNode",
+                          "encoding": "utf8"
+                        },
+                        "value": {
+                          "kind": "stringValueNode",
+                          "string": "TAG"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "kind": "hiddenSuffixTransformNode",
+                    "suffix": [
+                      {
+                        "kind": "constantValueNode",
+                        "type": {
+                          "kind": "integerTypeNode",
+                          "format": "u8"
+                        },
+                        "value": {
+                          "kind": "integerValueNode",
+                          "value": "0"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "padded",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u8",
+                "transforms": [
+                  {
+                    "kind": "preOffsetTransformNode",
+                    "offset": 2,
+                    "strategy": "padded"
+                  }
+                ]
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "tail",
+              "type": {
+                "kind": "remainderOptionTypeNode",
+                "item": {
+                  "kind": "integerTypeNode",
+                  "format": "u16"
+                }
+              }
+            }
+          ]
+        },
+        "discriminators": [
+          {
+            "kind": "constantDiscriminatorNode",
+            "offset": 0,
+            "constant": {
+              "kind": "constantValueNode",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u32",
+                "endian": "be"
+              },
+              "value": {
+                "kind": "integerValueNode",
+                "value": "3405691582"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "kind": "instructionNode",
+        "identifier": "ping"
+      }
+    ],
+    "definedTypes": [
+      {
+        "kind": "definedTypeNode",
+        "identifier": "vaultState",
+        "type": {
+          "kind": "enumTypeNode",
+          "size": {
+            "kind": "integerTypeNode",
+            "format": "u8"
+          },
+          "variants": [
+            {
+              "kind": "enumVariantTypeNode",
+              "identifier": "active"
+            },
+            {
+              "kind": "enumVariantTypeNode",
+              "identifier": "frozen",
+              "data": {
+                "kind": "integerTypeNode",
+                "format": "u32"
+              }
+            },
+            {
+              "kind": "enumVariantTypeNode",
+              "identifier": "closing",
+              "data": {
+                "kind": "structTypeNode",
+                "fields": [
+                  {
+                    "kind": "structFieldTypeNode",
+                    "identifier": "at",
+                    "type": {
+                      "kind": "integerTypeNode",
+                      "format": "i64"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "definedTypeNode",
+        "identifier": "mode",
+        "type": {
+          "kind": "enumTypeNode",
+          "size": {
+            "kind": "integerTypeNode",
+            "format": "u16"
+          },
+          "variants": [
+            {
+              "kind": "enumVariantTypeNode",
+              "identifier": "off",
+              "discriminator": 10
+            },
+            {
+              "kind": "enumVariantTypeNode",
+              "identifier": "on",
+              "discriminator": 20,
+              "data": {
+                "kind": "tupleTypeNode",
+                "items": [
+                  {
+                    "kind": "integerTypeNode",
+                    "format": "u8"
+                  },
+                  {
+                    "kind": "booleanTypeNode",
+                    "size": {
+                      "kind": "integerTypeNode",
+                      "format": "u8"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "kind": "definedTypeNode",
+        "identifier": "counterData",
+        "type": {
+          "kind": "structTypeNode",
+          "fields": [
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "tag",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u16",
+                "endian": "be"
+              }
+            },
+            {
+              "kind": "structFieldTypeNode",
+              "identifier": "value",
+              "type": {
+                "kind": "integerTypeNode",
+                "format": "u64",
+                "unit": "ticks"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "pdas": [
+      {
+        "kind": "pdaNode",
+        "identifier": "vault",
+        "seeds": [
+          {
+            "kind": "constantPdaSeedNode",
+            "type": {
+              "kind": "stringTypeNode",
+              "encoding": "utf8"
+            },
+            "value": {
+              "kind": "stringValueNode",
+              "string": "vault"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "identifier": "owner",
+            "type": {
+              "kind": "publicKeyTypeNode"
+            }
+          },
+          {
+            "kind": "variablePdaSeedNode",
+            "identifier": "vaultId",
+            "type": {
+              "kind": "integerTypeNode",
+              "format": "u16"
+            }
+          }
+        ]
+      }
+    ],
+    "errors": [
+      {
+        "kind": "errorNode",
+        "identifier": "insufficientFunds",
+        "code": 6000,
+        "message": "Insufficient funds"
+      },
+      {
+        "kind": "errorNode",
+        "identifier": "frozen",
+        "code": 6001,
+        "message": {
+          "kind": "textNode",
+          "content": "Vault is frozen",
+          "plugins": [
+            {
+              "kind": "pluginNode",
+              "namespace": "i18n.tr",
+              "payload": "Kasa dondurulmu\u015f"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

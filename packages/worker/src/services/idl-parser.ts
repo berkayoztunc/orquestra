@@ -3,6 +3,9 @@
  * Supports both Anchor IDL format and the Codama IDL standard natively.
  */
 
+import { isCodamaV2 } from './codama-v2/detect'
+import { validateCodamaV2 } from './codama-v2/validate'
+
 // ─── Codama types (defined inline — worker doesn't import @shared at runtime) ──
 
 export type IDLStandard = 'anchor' | 'codama'
@@ -454,6 +457,10 @@ function getIDLProgramVersion(idlJson: unknown): string | null {
  * Validate an IDL JSON structure — dispatches to Anchor or Codama validator.
  */
 export function validateIDL(idlJson: unknown): ValidationResult {
+  // Codama spec v2 has its own validator; v1 and Anchor are unchanged.
+  if (isCodamaV2(idlJson)) {
+    return validateCodamaV2(idlJson)
+  }
   if (detectIDLFormat(idlJson) === 'codama') {
     return validateCodamaIDL(idlJson)
   }
@@ -526,6 +533,19 @@ export function parseIDL(idlJson: unknown): ParsedIDL {
   const validation = validateIDL(idlJson)
   if (!validation.valid) {
     throw new Error(`Invalid IDL: ${validation.errors.join(', ')}`)
+  }
+
+  if (isCodamaV2(idlJson)) {
+    const program = (idlJson as any).program ?? {}
+    return {
+      idl: idlJson as AnchorIDL, // stored raw, cast for ParsedIDL compat (as for Codama v1)
+      programName: typeof program.identifier === 'string' ? program.identifier : 'unknown',
+      version: typeof program.version === 'string' ? program.version : 'unknown',
+      instructionCount: program.instructions?.length || 0,
+      accountCount: program.accounts?.length || 0,
+      errorCount: program.errors?.length || 0,
+      eventCount: program.events?.length || 0,
+    }
   }
 
   if (detectIDLFormat(idlJson) === 'codama') {

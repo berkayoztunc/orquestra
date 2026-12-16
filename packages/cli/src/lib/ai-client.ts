@@ -40,18 +40,22 @@ function buildIDLSummary(idl: Record<string, any>, programId: string): IDLSummar
   const programName: string =
     (typeof idl.name === 'string' ? idl.name : null) ||
     (idl.metadata && typeof idl.metadata.name === 'string' ? idl.metadata.name : null) ||
+    (typeof idl.program?.name === 'string' ? idl.program.name : null) || // Codama v1
+    (typeof idl.program?.identifier === 'string' ? idl.program.identifier : null) || // Codama v2
     programId
 
-  const instructions: any[] = Array.isArray(idl.instructions) ? idl.instructions : []
-  const accounts: any[] = Array.isArray(idl.accounts) ? idl.accounts : []
-  const errors: any[] = Array.isArray(idl.errors) ? idl.errors : []
-  const events: any[] = Array.isArray(idl.events) ? idl.events : []
+  // Codama IDLs keep their lists under `program`.
+  const src: Record<string, any> = idl.kind === 'rootNode' && idl.program ? idl.program : idl
+  const instructions: any[] = Array.isArray(src.instructions) ? src.instructions : []
+  const accounts: any[] = Array.isArray(src.accounts) ? src.accounts : []
+  const errors: any[] = Array.isArray(src.errors) ? src.errors : []
+  const events: any[] = Array.isArray(src.events) ? src.events : []
 
   return {
     programName,
     programId,
     instructionCount: instructions.length,
-    instructionNames: instructions.slice(0, 20).map((ix) => ix.name ?? ''),
+    instructionNames: instructions.slice(0, 20).map((ix) => ix.name ?? ix.identifier ?? ''),
     accountCount: accounts.length,
     errorCount: errors.length,
     eventCount: events.length,

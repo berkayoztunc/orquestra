@@ -11,7 +11,8 @@ import {
   ShieldCheck,
   UploadCloud,
 } from 'lucide-react'
-import { checkProgram, uploadIDL, type ProgramCheck } from '../api/client'
+import { checkProgram, uploadIDL, inspectIDL, type ProgramCheck, type IdlInspection } from '../api/client'
+import { idlKindLabel } from '../lib/codama-v2-input'
 import { useToast } from '../components/Toast'
 import idlGreenprint from '../assets/idl-greenprint.svg'
 
@@ -25,6 +26,7 @@ export default function IDLUpload({ onSuccess }: IDLUploadProps): JSX.Element {
   const [programId, setProgramId] = useState('')
   const [isPublic, setIsPublic] = useState(true)
   const [idlJson, setIdlJson] = useState<any>(null)
+  const [inspection, setInspection] = useState<IdlInspection | null>(null)
   const [idlFileName, setIdlFileName] = useState('')
   const [cpiMd, setCpiMd] = useState('')
   const [isLoading, setIsLoading] = useState(false)
@@ -52,15 +54,26 @@ export default function IDLUpload({ onSuccess }: IDLUploadProps): JSX.Element {
       try {
         const json = JSON.parse(event.target?.result as string)
         setIdlJson(json)
+        setInspection(null)
 
-        // Auto-fill name from IDL
-        if (json.name && !name) {
-          setName(json.name)
+        // Auto-fill name from IDL (Anchor `name`, Codama v1 `program.name`, Codama v2 `program.identifier`)
+        const ownName = json.name || json.metadata?.name || json.program?.name || json.program?.identifier
+        if (typeof ownName === 'string' && ownName && !name) {
+          setName(ownName)
         }
+
+        // Server-side detection + validation (Anchor / Codama v1 / Codama v2). Best effort: the upload re-validates.
+        inspectIDL(json)
+          .then((r) => {
+            setInspection(r)
+            if (!r.valid) setFieldErrors((prev) => ({ ...prev, idl: r.errors.slice(0, 3).join('; ') }))
+          })
+          .catch(() => setInspection(null))
       } catch {
-        showToast('Invalid JSON file. Please upload a valid Anchor IDL.', 'error')
+        showToast('Invalid JSON file. Please upload a valid Anchor or Codama IDL.', 'error')
         setIdlJson(null)
-        setFieldErrors((prev) => ({ ...prev, idl: 'Upload a valid JSON Anchor IDL file' }))
+        setInspection(null)
+        setFieldErrors((prev) => ({ ...prev, idl: 'Upload a valid JSON Anchor or Codama IDL file' }))
       }
     }
     reader.readAsText(file)
@@ -317,7 +330,7 @@ export default function IDLUpload({ onSuccess }: IDLUploadProps): JSX.Element {
                     <div className="flex flex-col items-center gap-2 text-sand-1100">
                       <UploadCloud className="h-7 w-7 text-primary" aria-hidden="true" />
                       <span className="text-sm font-medium text-sand-1400">Select an IDL JSON file</span>
-                      <span className="text-xs text-sand-1100">Anchor IDL files usually end in .json.</span>
+                      <span className="text-xs text-sand-1100">Anchor and Codama (v1 and v2) IDL JSON files are supported.</span>
                     </div>
                   )}
                 </label>
@@ -325,10 +338,22 @@ export default function IDLUpload({ onSuccess }: IDLUploadProps): JSX.Element {
               <p id="idl-upload-help" className="mt-2 text-xs leading-5 text-sand-1100">
                 The IDL is parsed locally first so the form can confirm the program name, version, and instruction count before upload.
               </p>
-              {idlJson && (
+              {idlJson && inspection && inspection.valid && (
+                <p className="mt-2 flex flex-wrap items-center gap-1 text-xs text-primary">
+                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="font-mono text-[10px] border border-primary/30 px-1.5">{idlKindLabel(inspection.kind)}{inspection.specVersion ? ` · spec ${inspection.specVersion}` : ''}</span>
+                  Valid IDL: {inspection.programName || 'Unnamed program'} {inspection.version ? `v${inspection.version}` : ''} ({inspection.instructionCount} instructions)
+                </p>
+              )}
+              {idlJson && inspection && !inspection.valid && (
+                <p className="mt-2 text-xs text-red-400">
+                  {idlKindLabel(inspection.kind)} IDL is invalid: {inspection.errors.slice(0, 3).join('; ')}
+                </p>
+              )}
+              {idlJson && !inspection && (
                 <p className="mt-2 flex items-center gap-1 text-xs text-primary">
                   <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Valid IDL: {idlJson.name || 'Unnamed program'} {idlJson.version ? `v${idlJson.version}` : ''} ({idlJson.instructions?.length || 0} instructions)
+                  JSON loaded: {idlJson.name || idlJson.metadata?.name || idlJson.program?.name || idlJson.program?.identifier || 'Unnamed program'} ({(idlJson.instructions ?? idlJson.program?.instructions)?.length || 0} instructions)
                 </p>
               )}
               {fieldErrors.idl && !idlJson && (

@@ -133,11 +133,12 @@ function extractCrossProgramHints(idl: Record<string, any>): Array<{ instruction
       : []
   const results: Array<{ instruction: string; account: string; address: string }> = []
   for (const ix of instructions) {
-    if (!ix?.name || !Array.isArray(ix.accounts)) continue
+    const ixName = typeof ix?.name === 'string' ? ix.name : ix?.identifier // Codama v2 uses `identifier`
+    if (!ixName || !Array.isArray(ix.accounts)) continue
     for (const acc of ix.accounts) {
       const norm = normalizeAccountMeta(acc)
       if (norm.address) {
-        results.push({ instruction: ix.name, account: norm.name, address: norm.address })
+        results.push({ instruction: ixName, account: norm.name, address: norm.address })
       }
     }
   }
@@ -151,7 +152,7 @@ function getInstructionNames(idl: Record<string, any>): string[] {
       ? idl.program.instructions
       : []
   return instructions
-    .map((ix: any) => (typeof ix?.name === 'string' ? ix.name : null))
+    .map((ix: any) => (typeof ix?.name === 'string' ? ix.name : typeof ix?.identifier === 'string' ? ix.identifier : null))
     .filter((name: string | null): name is string => Boolean(name))
     .slice(0, 40)
 }

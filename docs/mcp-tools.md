@@ -147,6 +147,10 @@ Inputs:
 - `encoding` - optional `base58` or `base64` (defaults to `base64` when `txVersion` is `v1`)
 - `txVersion` - optional `legacy` | `v0` | `v1`. Omitted = legacy (unchanged). `v1` = Transaction v1: 4096 bytes, max 64 inline accounts, no lookup tables, limits measured automatically. The signer/wallet must support v1.
 - `txConfig` - optional, `v1` only: `{ priorityFeeLamports?, computeUnitLimit?, loadedAccountsDataSizeLimit?, heapSize? }` (rejected for other versions)
+- `remainingAccounts` - optional list of `{ pubkey, isSigner?, isWritable? }` appended after the instruction accounts
+- `namedRemainingAccounts` - optional, Codama v2 only: named remaining-account groups listed by `list_instructions` (group name → pubkeys)
+
+Codama v2 values are raw: integers as numbers or decimal strings, fixed-point amounts as the raw integer (`value × base^scale`), dates and durations as ticks, enums as the variant name or `{ "<variant>": data }`, and bytes as base64. Optional arguments and accounts with IDL defaults (PDAs, injected values, account data, conditionals) are filled on their own.
 
 Returns:
 
@@ -216,7 +220,7 @@ Returns:
 - Program ID used for derivation
 - Seeds used
 
-For Codama IDLs, `account` is the PDA name and `instruction` is not used by the derivation logic.
+For Codama v1 IDLs, `account` is the PDA name and `instruction` is not used by the derivation logic. For Codama v2 IDLs, `account` is a program PDA name, or, when `instruction` is given, an instruction account whose default is a PDA.
 
 ### `read_llms_txt`
 

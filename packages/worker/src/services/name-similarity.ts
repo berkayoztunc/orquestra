@@ -59,6 +59,6 @@ export function findSimilarName<T extends { name: string }>(candidates: string[]
 
 /** The IDL's own program name (Anchor legacy `name`, Anchor 0.30+ `metadata.name`, Codama `program.name`). */
 export function idlOwnName(idl: any): string | null {
-  const n = idl?.metadata?.name ?? idl?.name ?? idl?.program?.name
+  const n = idl?.metadata?.name ?? idl?.name ?? idl?.program?.name ?? idl?.program?.identifier
   return typeof n === 'string' && n.trim() ? n : null
 }

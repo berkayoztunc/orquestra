@@ -48,6 +48,15 @@ The dashboard uses:
 ## Supported IDL Formats
 
 - Anchor IDL
-- Codama IDL
+- Codama IDL, spec 1.x (`codama-v1`)
+- Codama IDL, spec 2.x (`codama-v2`)
 
-Both formats support instruction inspection and PDA derivation. Account decoding depends on recognizable account discriminators and type definitions in the IDL.
+`detectIdlKind` (`services/codama-v2/detect.ts`) picks the format from the raw JSON: a Codama `rootNode` whose `version` major is 2 or higher is v2, a lower major is v1, and anything else is Anchor. IDLs are stored exactly as uploaded; Orquestra never converts one format into another.
+
+Codama v2 has its own module, `services/codama-v2/`, separate from the v1 code. Its codec is checked against the official `@codama/dynamic-codecs` through golden vectors (`packages/worker/tests/fixtures/codama-v2/golden.json`).
+
+The API takes raw integers; fixed-point amounts are `value × base^scale`. Large integers may be sent as strings. The instruction resolver fills defaults on its own: PDAs, injected/provided values, account data, conditionals, and the program id. Custom `codama.resolver` values cannot run on the server, so callers pass them in.
+
+Every format supports instruction inspection and PDA derivation. Account decoding depends on recognizable account discriminators and type definitions in the IDL.
+
+Kill switch: `CODAMA_V2_DISABLED=1` rejects Codama v2 IDLs at upload, at ingest, and at REST build.

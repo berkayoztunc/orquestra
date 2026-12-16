@@ -142,6 +142,9 @@ describe('IDL summary cache', () => {
       projectId: 'proj_test',
       programName: 'counter_program',
       programId: PROGRAM_ID,
+      // additive: IDL format (Anchor / Codama) and the Codama spec version (null for Anchor)
+      idlStandard: 'anchor',
+      idlSpecVersion: null,
       instructions: summary.instructions,
       // additive: where the IDL came from (this stub's project has an on-chain-sourced IDL)
       provenance: { origin: 'onchain', idlSource: 'anchor', verifiedOnChain: true, notice: null },

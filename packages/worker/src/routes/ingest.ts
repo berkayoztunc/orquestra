@@ -1,6 +1,8 @@
 import { Hono } from 'hono'
 import { ingestKeyMiddleware } from '../middleware/auth'
 import { detectIDLFormat } from '../services/idl-parser'
+import { isCodamaV2 } from '../services/codama-v2/detect'
+import { validateCodamaV2 } from '../services/codama-v2/validate'
 import { autoSeedCategory } from '../services/program-auto-detect'
 import { identifyProgram, extractInstructionNames, extractAccountNames } from '../services/ai-categorization'
 import { setCategoryAndAliases } from '../services/search'
@@ -74,6 +76,8 @@ type Env = {
     API_BASE_URL: string
     INGEST_API_KEY: string
     HELIUS_API_KEY?: string
+    /** '1' rejects Codama spec v2 IDLs (kill switch). */
+    CODAMA_V2_DISABLED?: string
   }
 }
 
@@ -114,6 +118,15 @@ app.post('/idl', ingestKeyMiddleware, async (c) => {
       return c.json({ error: 'Missing required fields: programId, idl, idlHash' }, 400)
     }
 
+    // Codama spec v2: stored raw like every IDL, but only when it is structurally valid.
+    if (isCodamaV2(body.idl)) {
+      if (c.env?.CODAMA_V2_DISABLED === '1') {
+        return c.json({ error: 'Codama v2 IDLs are temporarily not accepted', code: 'CODAMA_V2_DISABLED' }, 503)
+      }
+      const v2 = validateCodamaV2(body.idl)
+      if (!v2.valid) return c.json({ error: 'Invalid Codama v2 IDL', details: v2.errors }, 400)
+    }
+
     const db = c.env?.DB
     const kv = c.env?.IDLS
 
@@ -134,6 +147,7 @@ app.post('/idl', ingestKeyMiddleware, async (c) => {
       (typeof body.idl.name === 'string' ? body.idl.name : null) ||
       (body.idl.metadata && typeof body.idl.metadata.name === 'string' ? body.idl.metadata.name : null) ||
       (body.idl.program && typeof body.idl.program.name === 'string' ? body.idl.program.name : null) || // Codama
+      (body.idl.program && typeof body.idl.program.identifier === 'string' ? body.idl.program.identifier : null) || // Codama v2
       body.programId
 
     let programName = rawProgramName.trim() || body.programId

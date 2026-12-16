@@ -11,7 +11,11 @@
 import type { AnchorIDL, AnchorInstruction, AnchorAccountMeta, AnchorType, AnchorError, CodamaIDL, CodamaTypeNode, CodamaInstructionArgument } from './idl-parser'
 import { getInstruction, getDefinedTypeName, normalizeAccountMeta, normalizeField, getIDLProgramName, detectIDLFormat, getCodamaInstruction, getCodamaDiscriminatorBytes, getCodamaUserArgs } from './idl-parser'
 import type { ResolvedCluster } from '../utils/solana-rpc'
-import { rpcFetch, RPC_TIMEOUTS } from '../utils/solana-rpc'
+import { rpcFetch, RPC_TIMEOUTS, fetchAccountInfo } from '../utils/solana-rpc'
+import { isCodamaV2 } from './codama-v2/detect'
+import type { CodamaV2IDL } from './codama-v2/types'
+import { resolveInstructionV2, decodeReturnDataV2, findInstruction as findInstructionV2 } from './codama-v2/instructions'
+import { base64ToBytes } from './codama-v2/bytes'
 import { MemoCache } from '../utils/memo-cache'
 import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount } from '@solana/web3.js'
 // Flow Engine (Orquestra Flow Engine / OFE) instruction shape — authored by the flow-engine
@@ -52,6 +56,10 @@ export interface SimulationResult {
   decodedError: DecodedAnchorError | null
   /** Echoed for traceability — same shape as build_instruction. */
   build: BuildTransactionResponse
+  /** Raw program return data from simulation (`set_return_data`), when present. */
+  returnData?: { programId: string; data: string } | null
+  /** Codama v2 only: return data decoded with the instruction's `returnData` type. */
+  decodedReturnData?: unknown
 }
 
 export interface RemainingAccount {
@@ -79,6 +87,12 @@ export interface BuildTransactionRequest {
    * accounts in the right order for whatever remaining_accounts logic the program expects.
    */
   remainingAccounts?: RemainingAccount[]
+  /**
+   * Codama v2 only: named remaining-account groups declared by the instruction
+   * (`instructionRemainingAccountsNode.identifier` → pubkeys or account metas).
+   * Appended after the instruction's own accounts, in IDL order, before `remainingAccounts`.
+   */
+  namedRemainingAccounts?: Record<string, Array<string | RemainingAccount>>
   /**
    * Opt-in transaction format. Omitted → 'legacy' (unchanged behavior).
    *  - 'legacy': Solana legacy message (default)
@@ -129,6 +143,12 @@ export interface BuildTransactionResponse {
   riskReasons: string[]
   /** Anchor `errors[]` decoded from preflight simulation logs, when applicable. */
   decodedError: DecodedAnchorError | null
+  /** Codama v2: human-readable intent rendered from the instruction's `interpolatedIntent`. */
+  intent?: string | null
+  /** Codama v2: resolved values of all instruction data fields and extra arguments (raw integers as strings). */
+  resolvedArgs?: Record<string, unknown>
+  /** Set when `simulate: true` and the program returned data (`set_return_data`). */
+  simulationReturnData?: { programId: string; data: string } | null
 }
 
 export interface AccountInfo {
@@ -725,6 +745,113 @@ async function buildCodamaTx(
   }
 }
 
+// ─── Codama v2 tx builder ─────────────────────────────────────────────────────
+
+/** Decodes Codama errors (`Custom(code)` in the simulation err) against the IDL `errors[]`. */
+function decodeCodamaV2Error(err: unknown, idl: CodamaV2IDL): DecodedAnchorError | null {
+  const custom = (err as any)?.InstructionError?.[1]?.Custom
+  if (typeof custom !== 'number') return null
+  const e = (idl.program.errors ?? []).find((x) => x.code === custom)
+  if (!e) return null
+  const msg = typeof e.message === 'string' ? e.message : (e.message as any)?.content ?? ''
+  return { code: custom, name: e.identifier, msg }
+}
+
+async function buildCodamaV2Tx(
+  idl: CodamaV2IDL,
+  instructionName: string,
+  request: BuildTransactionRequest,
+  programId: string,
+  rpcUrl: string,
+  meta: { cluster: ResolvedCluster; rpcUrlHost: string },
+): Promise<BuildTransactionResponse> {
+  const resolved = await resolveInstructionV2(
+    idl,
+    instructionName,
+    {
+      accounts: request.accounts || {},
+      args: request.args || {},
+      feePayer: request.feePayer,
+      remainingAccounts: request.remainingAccounts,
+      namedRemainingAccounts: request.namedRemainingAccounts,
+    },
+    {
+      programId,
+      fetchAccountData: async (address) => {
+        const info = await fetchAccountInfo(address, rpcUrl)
+        return info ? base64ToBytes(info.data) : null
+      },
+    },
+  )
+
+  const accountInfos: AccountInfo[] = resolved.accounts.map((a) => ({ ...a }))
+  const instructionData = resolved.data
+
+  let blockhash = request.recentBlockhash
+  let lastValidBlockHeight: number | undefined
+  const blockhashSource: 'client' | 'rpc' = blockhash ? 'client' : 'rpc'
+  if (!blockhash) {
+    const latest = await fetchLatestBlockhash(rpcUrl)
+    blockhash = latest.blockhash
+    lastValidBlockHeight = latest.lastValidBlockHeight
+  }
+
+  const wire = await assembleBuildWire({ request, programId, accountInfos, instructionData, blockhash, lastValidBlockHeight, rpcUrl })
+  const { wireBytes, serializedTransaction, encoding, txBase58 } = wire
+
+  let simulationError: unknown | null = null
+  let simulationLogs: string[] | null = null
+  let simulationReturnData: { programId: string; data: string } | null = null
+  if (request.simulate) {
+    const sim = await simulateTransactionRpc(rpcUrl, wireBytes)
+    simulationError = sim.err
+    simulationLogs = sim.logs
+    simulationReturnData = sim.returnData ?? null
+  }
+
+  const ix = resolved.instruction
+  const risk = assessRiskLevelCodama(
+    instructionName,
+    (ix.accounts ?? []).map((a) => ({ name: a.identifier, isWritable: !!a.isWritable, isSigner: a.isSigner })),
+    request.args || {},
+    Object.fromEntries(resolved.accounts.map((a) => [a.name, a.pubkey])),
+    request.feePayer,
+  )
+
+  return {
+    transaction: txBase58,
+    serializedTransaction,
+    encoding,
+    message: resolved.intent ?? `Transaction for ${idl.program.identifier}.${ix.identifier}`,
+    accounts: accountInfos,
+    instruction: { name: ix.identifier, programId, data: arrayToHex(instructionData), accounts: accountInfos },
+    estimatedFee: wire.estimatedFee,
+    network: meta.cluster,
+    rpcUrlHost: meta.rpcUrlHost,
+    recentBlockhash: blockhash,
+    lastValidBlockHeight,
+    blockhashSource,
+    wireFormat: wire.wireFormat,
+    simulationError,
+    simulationLogs,
+    riskLevel: risk.level,
+    riskReasons: [...risk.reasons, ...wire.notes],
+    decodedError: simulationError ? decodeCodamaV2Error(simulationError, idl) : null,
+    intent: resolved.intent,
+    resolvedArgs: jsonSafe(resolved.values) as Record<string, unknown>,
+    ...(request.simulate ? { simulationReturnData } : {}),
+  }
+}
+
+/** Make resolved values JSON-serialisable (bigint → string, bytes → base64). */
+function jsonSafe(v: unknown): unknown {
+  if (typeof v === 'bigint') return v.toString()
+  if (v instanceof Uint8Array) return uint8ArrayToBase64(v)
+  if (Array.isArray(v)) return v.map(jsonSafe)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, jsonSafe(x)]))
+  return v
+}
+
 interface AssembledBuildWire {
   /** JSON summary of the instruction set (the response's `transaction` field), encoded like `serializedTransaction`. */
   txBase58: string
@@ -857,6 +984,9 @@ export async function buildTransaction(
   rpcUrl: string,
   meta: { cluster: ResolvedCluster; rpcUrlHost: string },
 ): Promise<BuildTransactionResponse> {
+  if (isCodamaV2(idl)) {
+    return buildCodamaV2Tx(idl as unknown as CodamaV2IDL, instructionName, request, programId, rpcUrl, meta)
+  }
   if (detectIDLFormat(idl) === 'codama') {
     return buildCodamaTx(idl as CodamaIDL, instructionName, request, programId, rpcUrl, meta)
   }
@@ -1009,6 +1139,19 @@ export async function simulateInstruction(
   )
   const logs = build.simulationLogs ?? []
   const computeUnits = extractComputeUnits(logs)
+  const returnData = build.simulationReturnData ?? null
+  let decodedReturnData: unknown
+  if (returnData && returnData.programId === programId && isCodamaV2(idl)) {
+    const v2 = idl as unknown as CodamaV2IDL
+    const ix = findInstructionV2(v2, instructionName)
+    if (ix?.returnData) {
+      try {
+        decodedReturnData = decodeReturnDataV2(v2, ix, base64ToBytes(returnData.data))
+      } catch (err) {
+        decodedReturnData = { error: `Could not decode return data: ${(err as Error).message}` }
+      }
+    }
+  }
   return {
     success: build.simulationError == null,
     computeUnits,
@@ -1016,6 +1159,8 @@ export async function simulateInstruction(
     err: build.simulationError,
     decodedError: build.decodedError,
     build,
+    ...(returnData ? { returnData } : {}),
+    ...(decodedReturnData !== undefined ? { decodedReturnData } : {}),
   }
 }
 
@@ -1565,7 +1710,7 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 async function simulateTransactionRpc(
   rpcUrl: string,
   wireBytes: Uint8Array,
-): Promise<{ err: unknown | null; logs: string[]; unitsConsumed?: number | null; loadedAccountsDataSize?: number | null }> {
+): Promise<{ err: unknown | null; logs: string[]; unitsConsumed?: number | null; loadedAccountsDataSize?: number | null; returnData?: { programId: string; data: string } | null }> {
   const base64 = uint8ArrayToBase64(wireBytes)
   try {
     const response = await rpcFetch(
@@ -1586,7 +1731,7 @@ async function simulateTransactionRpc(
       RPC_TIMEOUTS.simulate,
     )
     const data = (await response.json()) as {
-      result?: { value?: { err: unknown; logs?: string[]; unitsConsumed?: number; loadedAccountsDataSize?: number } }
+      result?: { value?: { err: unknown; logs?: string[]; unitsConsumed?: number; loadedAccountsDataSize?: number; returnData?: { programId?: string; data?: [string, string] } | null } }
       error?: { message?: string }
     }
     const value = data.result?.value
@@ -1598,6 +1743,9 @@ async function simulateTransactionRpc(
       logs: value.logs ?? [],
       unitsConsumed: value.unitsConsumed ?? null,
       loadedAccountsDataSize: value.loadedAccountsDataSize ?? null,
+      returnData: value.returnData?.programId && Array.isArray(value.returnData.data)
+        ? { programId: value.returnData.programId, data: value.returnData.data[0] ?? '' }
+        : null,
     }
   } catch (err) {
     return { err: (err as Error).message, logs: [] }

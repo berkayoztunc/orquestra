@@ -60,8 +60,8 @@ export function instructionNames(idl: any): string[] {
     (Array.isArray(idl?.instructions) && idl.instructions) ||
     (Array.isArray(idl?.program?.instructions) && idl.program.instructions) ||
     []
-  return (list as Array<{ name?: unknown }>)
-    .map((ix) => (typeof ix?.name === 'string' ? ix.name : null))
+  return (list as Array<{ name?: unknown; identifier?: unknown }>)
+    .map((ix) => (typeof ix?.name === 'string' ? ix.name : typeof ix?.identifier === 'string' ? ix.identifier : null))
     .filter((n): n is string => n !== null)
 }
 

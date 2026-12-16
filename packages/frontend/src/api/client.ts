@@ -140,6 +140,26 @@ export async function uploadIDL(data: {
 }
 
 
+export interface IdlInspection {
+  kind: 'anchor' | 'codama-v1' | 'codama-v2'
+  standard: 'anchor' | 'codama'
+  specVersion: string | null
+  valid: boolean
+  programName: string | null
+  version: string | null
+  instructionCount: number
+  accountCount: number
+  errorCount: number
+  errors: string[]
+  warnings: string[]
+}
+
+/** Detects the IDL format (Anchor / Codama v1 / Codama v2) and validates it without storing anything. */
+export async function inspectIDL(idl: unknown): Promise<IdlInspection> {
+  const res = await api.post('/idl/inspect', { idl })
+  return res.data
+}
+
 export async function updateIDL(projectId: string, data: { idl: any; cpiMd?: string }) {
   const res = await api.put(`/idl/${projectId}`, data)
   return res.data
@@ -166,6 +186,8 @@ export async function buildTransaction(
     rpcUrl?: string
     simulate?: boolean
     encoding?: 'base58' | 'base64'
+    /** Codama v2 only: named remaining-account groups (group name → pubkeys). */
+    namedRemainingAccounts?: Record<string, string[]>
   }
 ) {
   // Same opt-in as the project page: the UI shows the manual-IDL warning next to this builder.

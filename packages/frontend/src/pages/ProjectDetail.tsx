@@ -30,7 +30,9 @@ import {
   listFlows,
   type ProgramMetrics,
   type FlowSummary,
+  inspectIDL,
 } from '../api/client'
+import { idlKindOf, idlKindLabel } from '../lib/codama-v2-input'
 import InstructionExplorer from '../components/InstructionExplorer'
 import PDAExplorer from '../components/PDAExplorer'
 import AccountDataViewer from '../components/AccountDataViewer'
@@ -82,7 +84,7 @@ export default function ProjectDetail(): JSX.Element {
   const [reuploadIdl, setReuploadIdl] = useState<any | null>(null)
   const [reuploadIdlFileName, setReuploadIdlFileName] = useState('')
   const [reuploadIdlLoading, setReuploadIdlLoading] = useState(false)
-  const [reuploadIdlPreview, setReuploadIdlPreview] = useState<{ name: string; instructions: number; accounts: number } | null>(null)
+  const [reuploadIdlPreview, setReuploadIdlPreview] = useState<{ name: string; instructions: number; accounts: number; kind?: string; error?: string } | null>(null)
 
   // Delete confirmation state
   const [showDeleteModal, setShowDeleteModal] = useState(false)
@@ -503,13 +505,25 @@ export default function ProjectDetail(): JSX.Element {
       try {
         const json = JSON.parse(event.target?.result as string)
         setReuploadIdl(json)
+        const programIx = json.instructions ?? json.program?.instructions
+        const programAcc = json.accounts ?? json.program?.accounts
         setReuploadIdlPreview({
-          name: json.name || json.metadata?.name || file.name,
-          instructions: Array.isArray(json.instructions) ? json.instructions.length : 0,
-          accounts: Array.isArray(json.accounts) ? json.accounts.length : 0,
+          name: json.name || json.metadata?.name || json.program?.name || json.program?.identifier || file.name,
+          instructions: Array.isArray(programIx) ? programIx.length : 0,
+          accounts: Array.isArray(programAcc) ? programAcc.length : 0,
         })
+        // Server-side detection (Anchor / Codama v1 / Codama v2) and validation; best effort.
+        inspectIDL(json)
+          .then((r) => setReuploadIdlPreview({
+            name: r.programName || json.name || file.name,
+            instructions: r.instructionCount,
+            accounts: r.accountCount,
+            kind: `${idlKindLabel(r.kind)}${r.specVersion ? ` · spec ${r.specVersion}` : ''}`,
+            error: r.valid ? undefined : r.errors.slice(0, 3).join('; '),
+          }))
+          .catch(() => undefined)
       } catch {
-        showToast('Invalid JSON file. Please upload a valid Anchor IDL.', 'error')
+        showToast('Invalid JSON file. Please upload a valid Anchor or Codama IDL.', 'error')
         setReuploadIdl(null)
         setReuploadIdlFileName('')
         setReuploadIdlPreview(null)
@@ -598,6 +612,14 @@ export default function ProjectDetail(): JSX.Element {
                     {selectedProject.name}
                   </h1>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {instructions?.idlStandard && (
+                      <span
+                        className="inline-flex items-center gap-1 border border-border-low bg-sand-100 px-2 py-0.5 font-mono text-[11px] font-medium text-sand-1500"
+                        title={instructions.idlSpecVersion ? `Codama spec ${instructions.idlSpecVersion}` : undefined}
+                      >
+                        {idlKindLabel(idlKindOf(instructions.idlStandard, instructions.idlSpecVersion))}
+                      </span>
+                    )}
                     {!selectedProject.is_public && (
                       <span className="inline-flex items-center gap-1 border border-[#b75000]/25 bg-[#b75000]/10 px-2 py-0.5 text-[11px] font-medium text-[#b75000]">
                         <LockKeyhole className="h-3 w-3" /> Private
@@ -859,6 +881,7 @@ export default function ProjectDetail(): JSX.Element {
                 projectId={projectId!}
                 instructions={instructions.instructions || []}
                 programId={instructions.programId}
+                idlKind={idlKindOf(instructions.idlStandard, instructions.idlSpecVersion)}
               />
             )}
 
@@ -1645,6 +1668,15 @@ export default function ProjectDetail(): JSX.Element {
                           <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-sand-1100 mb-0.5">Accounts</p>
                           <p className="text-sm font-medium text-sand-1600">{reuploadIdlPreview.accounts}</p>
                         </div>
+                        {reuploadIdlPreview.kind && (
+                          <div>
+                            <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-sand-1100 mb-0.5">Format</p>
+                            <p className="text-sm font-medium text-sand-1600">{reuploadIdlPreview.kind}</p>
+                          </div>
+                        )}
+                        {reuploadIdlPreview.error && (
+                          <p className="basis-full text-xs text-red-400">Invalid IDL: {reuploadIdlPreview.error}</p>
+                        )}
                       </div>
                     )}
 

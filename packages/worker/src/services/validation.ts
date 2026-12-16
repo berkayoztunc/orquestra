@@ -3,6 +3,9 @@
  * Keeps things simple without a heavy Zod dependency — Workers bundle size matters.
  */
 
+import { isCodamaV2 } from './codama-v2/detect'
+import { validateCodamaV2 } from './codama-v2/validate'
+
 export interface ValidationError {
   field: string
   message: string
@@ -150,7 +153,10 @@ export function validateIDLUpload(body: unknown): ValidationResult<ValidatedIDLU
   } else {
     const idl = body.idl as Record<string, unknown>
     // Detect Codama IDL (rootNode) vs Anchor IDL
-    if (idl.kind === 'rootNode' && idl.standard === 'codama') {
+    if (isCodamaV2(idl)) {
+      // Codama spec v2: full structural validation lives in codama-v2/validate.
+      for (const message of validateCodamaV2(idl).errors) errors.push({ field: 'idl', message })
+    } else if (idl.kind === 'rootNode' && idl.standard === 'codama') {
       // Codama: validate program.name and program.instructions[]
       if (!isObject(idl.program)) {
         errors.push({ field: 'idl.program', message: 'Codama IDL must have a program object' })

@@ -16,6 +16,9 @@ import {
 } from './account-parser'
 import type { ResolvedCluster } from '../utils/solana-rpc'
 import { rpcFetch, RPC_TIMEOUTS } from '../utils/solana-rpc'
+import { isCodamaV2 } from './codama-v2/detect'
+import type { CodamaV2IDL } from './codama-v2/types'
+import { accountLayoutV2, decodeAccountV2, detectAccountV2, type AccountLayoutV2 } from './codama-v2/accounts'
 
 export interface ProgramAccountMemcmpFilter {
   offset: number
@@ -414,14 +417,28 @@ async function getAnchorDiscriminatorBytes(account: AnchorAccount): Promise<numb
 async function buildProgramAccountFilters(
   idl: AnchorIDL | CodamaIDL,
   input: ProgramAccountsQuery,
-): Promise<{ rpcFilters: Array<{ dataSize: number } | { memcmp: { offset: number; bytes: string } }>; filtersApplied: ProgramAccountsQueryResult['filtersApplied']; anchorLayout?: ReturnType<typeof getAnchorAccountLayout>; codamaLayout?: ReturnType<typeof getCodamaAccountLayout> }> {
+): Promise<{ rpcFilters: Array<{ dataSize: number } | { memcmp: { offset: number; bytes: string } }>; filtersApplied: ProgramAccountsQueryResult['filtersApplied']; anchorLayout?: ReturnType<typeof getAnchorAccountLayout>; codamaLayout?: ReturnType<typeof getCodamaAccountLayout>; v2Layout?: AccountLayoutV2 }> {
   const rpcFilters: Array<{ dataSize: number } | { memcmp: { offset: number; bytes: string } }> = []
   const filtersApplied: ProgramAccountsQueryResult['filtersApplied'] = []
   let anchorLayout: ReturnType<typeof getAnchorAccountLayout> | undefined
   let codamaLayout: ReturnType<typeof getCodamaAccountLayout> | undefined
+  let v2Layout: AccountLayoutV2 | undefined
 
   if (input.accountType) {
-    if (detectIDLFormat(idl) === 'codama') {
+    if (isCodamaV2(idl)) {
+      v2Layout = accountLayoutV2(idl as unknown as CodamaV2IDL, input.accountType) ?? undefined
+      if (!v2Layout) throw new Error(`Account type "${input.accountType}" not found in IDL`)
+      // Codama v2 discriminators are explicit: only what the IDL declares is used as a filter.
+      if (v2Layout.sizeDiscriminator != null && input.dataSize == null) {
+        rpcFilters.push({ dataSize: v2Layout.sizeDiscriminator })
+        filtersApplied.push({ type: 'dataSize', dataSize: v2Layout.sizeDiscriminator })
+      }
+      for (const m of v2Layout.memcmp) {
+        const bytes = bs58.encode(m.bytes)
+        rpcFilters.push({ memcmp: { offset: m.offset, bytes } })
+        filtersApplied.push({ type: 'memcmp', offset: m.offset, bytes, source: `accountType:${input.accountType}` })
+      }
+    } else if (detectIDLFormat(idl) === 'codama') {
       codamaLayout = getCodamaAccountLayout(idl as CodamaIDL, input.accountType)
       if (!codamaLayout) throw new Error(`Account type "${input.accountType}" not found in IDL`)
       if (codamaLayout.sizeDiscriminator != null && input.dataSize == null) {
@@ -471,13 +488,13 @@ async function buildProgramAccountFilters(
 
   for (const filter of input.fieldFilters || []) {
     if (!input.accountType) throw new Error('fieldFilters require accountType so field offsets can be resolved')
-    const offset = anchorLayout?.fieldOffsets[filter.field] ?? codamaLayout?.fieldOffsets[filter.field]
+    const offset = anchorLayout?.fieldOffsets[filter.field] ?? codamaLayout?.fieldOffsets[filter.field] ?? v2Layout?.fieldOffsets[filter.field]
     if (offset == null) throw new Error(`Field "${filter.field}" not found or is not offset-resolvable for account type "${input.accountType}"`)
     rpcFilters.push({ memcmp: { offset, bytes: filter.bytes } })
     filtersApplied.push({ type: 'memcmp', offset, bytes: filter.bytes, source: `field:${filter.field}` })
   }
 
-  return { rpcFilters, filtersApplied, anchorLayout, codamaLayout }
+  return { rpcFilters, filtersApplied, anchorLayout, codamaLayout, v2Layout }
 }
 
 async function decodeProgramAccount(
@@ -486,13 +503,25 @@ async function decodeProgramAccount(
   input: ProgramAccountsQuery,
   anchorLayout?: ReturnType<typeof getAnchorAccountLayout>,
   codamaLayout?: ReturnType<typeof getCodamaAccountLayout>,
+  v2Layout?: AccountLayoutV2,
 ): Promise<{ accountType: string | null; data: Record<string, unknown> | null; parseError?: string }> {
   const rawBytes = Uint8Array.from(atob(rawBase64), (c) => c.charCodeAt(0))
   let accountTypeName: string | null = null
   let data: Record<string, unknown> | null = null
   let parseError: string | undefined
 
-  if (detectIDLFormat(idl) === 'codama') {
+  if (isCodamaV2(idl)) {
+    const v2 = idl as unknown as CodamaV2IDL
+    const account = v2Layout?.account ?? (input.accountType ? accountLayoutV2(v2, input.accountType)?.account : null) ?? detectAccountV2(rawBytes, v2)
+    if (account) {
+      accountTypeName = account.identifier
+      try {
+        data = decodeAccountV2(rawBytes, account, v2)
+      } catch (err) {
+        parseError = (err as Error).message
+      }
+    }
+  } else if (detectIDLFormat(idl) === 'codama') {
     const codamaIdl = idl as CodamaIDL
     const layout = codamaLayout ?? (input.accountType ? getCodamaAccountLayout(codamaIdl, input.accountType) : null)
     if (layout) {
@@ -587,7 +616,7 @@ export async function queryProgramAccounts(opts: {
   input: ProgramAccountsQuery
 }): Promise<ProgramAccountsQueryResult> {
   const input = normalizeProgramAccountsQuery(opts.input)
-  const { rpcFilters, filtersApplied, anchorLayout, codamaLayout } = await buildProgramAccountFilters(opts.idl, input)
+  const { rpcFilters, filtersApplied, anchorLayout, codamaLayout, v2Layout } = await buildProgramAccountFilters(opts.idl, input)
 
   const fetchPage = async (method: 'getProgramAccounts' | 'getProgramAccountsV2'): Promise<ProgramAccountsRpcResult> => {
     const config: Record<string, unknown> = {
@@ -676,7 +705,7 @@ export async function queryProgramAccounts(opts: {
     const dataField = item.account.data
     const rawBase64 = Array.isArray(dataField) ? dataField[0] : typeof dataField === 'string' ? dataField : ''
     const decoded = rawBase64
-      ? await decodeProgramAccount(rawBase64, opts.idl, input, anchorLayout, codamaLayout)
+      ? await decodeProgramAccount(rawBase64, opts.idl, input, anchorLayout, codamaLayout, v2Layout)
       : { accountType: null, data: null }
 
     accounts.push({

@@ -15,6 +15,9 @@ import type { AnchorIDL, CodamaIDL } from './idl-parser'
 import { listCodamaPdaAccounts, listPdaAccounts } from './pda'
 import { generateDocumentation } from './doc-generator'
 import { MemoCache } from '../utils/memo-cache'
+import { codamaSpecVersion, isCodamaV2 } from './codama-v2/detect'
+import { buildCodamaV2SummaryParts } from './codama-v2/summary'
+import type { CodamaV2IDL } from './codama-v2/types'
 
 // Warm-isolate memo: avoids re-reading + re-parsing the (large) summary JSON
 // from KV on every sub-resource request. Values are treated as immutable.
@@ -34,6 +37,10 @@ export interface IdlSummary {
   programId: string
   version: number | null
   idlStandard: 'anchor' | 'codama'
+  /** Codama spec version declared by the IDL ("1.x.y" / "2.x.y"); null for Anchor. */
+  idlSpecVersion?: string | null
+  /** Non-official plugins on the programNode (Codama v2 only). */
+  programPlugins?: Array<{ namespace: string; payload?: unknown }>
   programName: string | undefined
   instructions: unknown[]
   instructionDetails: Record<string, unknown>
@@ -86,10 +93,35 @@ export function buildIdlSummary(opts: {
   idl: AnchorIDL | CodamaIDL
   docs?: IdlSummaryDocs
 }): IdlSummary {
-  if (detectIDLFormat(opts.idl as unknown) === 'codama') {
-    return buildCodamaSummary(opts.projectId, opts.programId, opts.version ?? null, opts.idl as CodamaIDL, opts.docs)
+  if (isCodamaV2(opts.idl as unknown)) {
+    return buildCodamaV2Summary(opts.projectId, opts.programId, opts.version ?? null, opts.idl as unknown as CodamaV2IDL, opts.docs)
   }
-  return buildAnchorSummary(opts.projectId, opts.programId, opts.version ?? null, opts.idl as AnchorIDL, opts.docs)
+  if (detectIDLFormat(opts.idl as unknown) === 'codama') {
+    return { ...buildCodamaSummary(opts.projectId, opts.programId, opts.version ?? null, opts.idl as CodamaIDL, opts.docs), idlSpecVersion: codamaSpecVersion(opts.idl) }
+  }
+  return { ...buildAnchorSummary(opts.projectId, opts.programId, opts.version ?? null, opts.idl as AnchorIDL, opts.docs), idlSpecVersion: null }
+}
+
+function buildCodamaV2Summary(projectId: string, programId: string, version: number | null, idl: CodamaV2IDL, docs?: IdlSummaryDocs): IdlSummary {
+  const parts = buildCodamaV2SummaryParts(idl)
+  return {
+    schemaVersion: IDL_SUMMARY_SCHEMA_VERSION,
+    projectId,
+    programId,
+    version,
+    idlStandard: 'codama',
+    idlSpecVersion: parts.specVersion,
+    ...(parts.programPlugins.length ? { programPlugins: parts.programPlugins } : {}),
+    programName: parts.programName,
+    instructions: parts.instructions,
+    instructionDetails: parts.instructionDetails,
+    accounts: parts.accounts,
+    errors: parts.errors,
+    events: parts.events,
+    types: parts.types,
+    pdaAccounts: parts.pdaAccounts,
+    docs,
+  }
 }
 
 export async function writeIdlSummaryCache(opts: {

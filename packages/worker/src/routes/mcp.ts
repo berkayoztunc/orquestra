@@ -1241,6 +1241,9 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           `Cluster: \`${result.cluster}\` | Slot: \`${result.slot}\` | RPC: \`${result.rpcMethod}\``,
           `Returned accounts: \`${result.count}\``,
           ...(result.paginationKey ? [`Next paginationKey: \`${result.paginationKey}\``] : []),
+          ...(result.scanIncomplete
+            ? [`Scan incomplete: stopped after ${result.rpcPages} RPC pages before collecting the requested number of matches. More matching accounts may exist; pass the paginationKey above to continue.`]
+            : []),
           '',
           '**Filters applied:**',
         ]

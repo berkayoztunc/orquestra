@@ -93,14 +93,17 @@ export const NODE_CATALOG: NodeCatalogEntry[] = [
       'Discovers program-owned accounts by dataSize/memcmp/field filters instead of a hardcoded address ' +
       '— how a flow finds e.g. "the pool for mint A + mint B" without knowing its address up front. ' +
       'Generic across any program\'s IDL-decodable account types, same as orquestra.build_instruction@1. ' +
-      'RPC scan.',
+      'RPC scan, paginated up to a page/time budget. If the address is derivable (a singleton/config PDA ' +
+      'from resolve.pda@1), use resolve.account_data@1 on it instead: one read, no scan.',
     input:
       '{ projectId: string, accountType?: string (IDL account type name), dataSize?: number, ' +
       'memcmp?: { offset: number, bytes: string }[], fieldFilters?: { field: string, bytes: string }[] ' +
       '(field may be a dot-path into a nested struct field, e.g. "data.planId"; for pubkey fields ' +
       'pass a base58 pubkey string as bytes — other field types\' required byte encoding is undocumented), ' +
       'limit?: number }',
-    output: '{ accounts: { address: pubkey, data: json | null }[], count: number }',
+    output:
+      '{ accounts: { address: pubkey, data: json | null }[], count: number, complete: boolean (false = the RPC ' +
+      'scan hit its page/time budget first, so an empty result does NOT prove the account is absent) }',
     example: { projectId: '$inputs.projectId', accountType: 'Pool', memcmp: [{ offset: 8, bytes: '$inputs.mintA' }] },
   },
   {

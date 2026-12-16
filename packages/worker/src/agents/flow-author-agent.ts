@@ -416,6 +416,9 @@ export class FlowAuthorAgent extends Agent<Env, AgentState> {
               cluster: 'mainnet-beta',
               input: { accountType, limit: 3 },
             })
+            if (result.count === 0 && result.scanIncomplete) {
+              return { accountType, addresses: [], message: 'none found within the scan budget; live accounts of this type may still exist' }
+            }
             if (result.count === 0) {
               return { accountType, addresses: [], message: 'no live accounts of this type — do not make it a flow input you cannot simulate' }
             }

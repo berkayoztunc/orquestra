@@ -49,6 +49,14 @@ export interface ProgramAccountsQueryResult {
   slot: number
   paginationKey: string | null
   rpcMethod: 'getProgramAccounts' | 'getProgramAccountsV2'
+  /** RPC pages fetched for this result (always 1 for getProgramAccounts). */
+  rpcPages: number
+  /**
+   * True when getProgramAccountsV2 pagination stopped on its page/time budget before
+   * either `limit` matches were found or the program was fully scanned. An empty or short
+   * result is then NOT proof that no more matching accounts exist; resume with `paginationKey`.
+   */
+  scanIncomplete: boolean
   filtersApplied: Array<{ type: 'dataSize'; dataSize: number } | { type: 'memcmp'; offset: number; bytes: string; source: string }>
   count: number
   accounts: Array<{
@@ -88,6 +96,83 @@ const MAX_LIMIT = 100
 export function normalizeProgramAccountsQuery(input: ProgramAccountsQuery): Required<Pick<ProgramAccountsQuery, 'limit' | 'includeRaw'>> & ProgramAccountsQuery {
   const limit = input.limit == null ? DEFAULT_LIMIT : Math.min(Math.max(Math.trunc(input.limit), 1), MAX_LIMIT)
   return { ...input, limit, includeRaw: input.includeRaw === true }
+}
+
+export interface V2PaginationLimits {
+  /** Max getProgramAccountsV2 requests per query, the first one included. */
+  maxPages?: number
+  /** Stop requesting further pages once this much wall time has passed since the first. */
+  budgetMs?: number
+}
+
+const V2_MAX_PAGES = 10
+const V2_PAGINATION_BUDGET_MS = 8_000
+/** Helius' per-request limit ceiling for getProgramAccountsV2. */
+const V2_MAX_PAGE_SIZE = 10_000
+/** Page-size growth after a page with no matches at all. */
+const V2_EMPTY_PAGE_GROWTH = 10
+
+/**
+ * getProgramAccountsV2 applies `filters` within each page, so a page can come back
+ * short or EMPTY while `paginationKey` is still set: per Helius, only a null
+ * `paginationKey` means the scan is over. Taking just the first page made any
+ * account that is rare among the program's accounts (a singleton like ORE's Board
+ * among ~all its Miner accounts) look missing.
+ *
+ * Keeps requesting pages until `limit` matches are collected, the scan ends, or the
+ * page/time budget runs out. The first page is the caller's own request. Later page
+ * sizes adapt to how many matches the scan has produced so far: ×10 after a page
+ * with none, otherwise about the size expected to yield the matches still missing,
+ * which keeps a dense account type from returning thousands of surplus accounts.
+ *
+ * A later page may still overshoot `limit`. Its surplus is dropped and the returned
+ * `paginationKey` is the cursor that page STARTED from, so resuming repeats some
+ * accounts but never skips one.
+ */
+async function continueV2Pagination(
+  first: ProgramAccountsRpcResult,
+  limit: number,
+  fetchNext: (page: { limit: number; paginationKey: string }) => Promise<ProgramAccountsRpcResult>,
+  limits: V2PaginationLimits = {},
+): Promise<{ result: ProgramAccountsRpcResult; pages: number; scanIncomplete: boolean }> {
+  const maxPages = Math.max(1, limits.maxPages ?? V2_MAX_PAGES)
+  const budgetMs = limits.budgetMs ?? V2_PAGINATION_BUDGET_MS
+  const startedAt = Date.now()
+
+  const accounts = [...first.accounts]
+  let cursor = first.paginationKey
+  let slot = first.slot
+  let pages = 1
+  let scanned = Math.max(limit, first.accounts.length)
+  let pageSize = scanned
+
+  while (accounts.length < limit && cursor) {
+    if (pages >= maxPages || Date.now() - startedAt >= budgetMs) {
+      return { result: { ...first, slot, accounts, paginationKey: cursor }, pages, scanIncomplete: true }
+    }
+
+    const remaining = limit - accounts.length
+    pageSize = accounts.length === 0
+      ? pageSize * V2_EMPTY_PAGE_GROWTH
+      : Math.ceil((scanned * remaining) / accounts.length)
+    pageSize = Math.min(Math.max(pageSize, remaining), V2_MAX_PAGE_SIZE)
+
+    const pageStart = cursor
+    const page = await fetchNext({ limit: pageSize, paginationKey: pageStart })
+    pages++
+    scanned += pageSize
+    if (page.slot) slot = page.slot
+
+    if (accounts.length + page.accounts.length > limit) {
+      accounts.push(...page.accounts.slice(0, remaining))
+      cursor = pageStart
+      break
+    }
+    accounts.push(...page.accounts)
+    cursor = page.paginationKey
+  }
+
+  return { result: { ...first, slot, accounts, paginationKey: cursor }, pages, scanIncomplete: false }
 }
 
 function isHeliusRpcUrl(rpcUrl: string): boolean {
@@ -614,11 +699,16 @@ export async function queryProgramAccounts(opts: {
   rpcUrl: string
   cluster: ResolvedCluster
   input: ProgramAccountsQuery
+  /** Bounds on getProgramAccountsV2 auto-pagination; defaults suit interactive requests. */
+  pagination?: V2PaginationLimits
 }): Promise<ProgramAccountsQueryResult> {
   const input = normalizeProgramAccountsQuery(opts.input)
   const { rpcFilters, filtersApplied, anchorLayout, codamaLayout, v2Layout } = await buildProgramAccountFilters(opts.idl, input)
 
-  const fetchPage = async (method: 'getProgramAccounts' | 'getProgramAccountsV2'): Promise<ProgramAccountsRpcResult> => {
+  const fetchPage = async (
+    method: 'getProgramAccounts' | 'getProgramAccountsV2',
+    page: { limit: number; paginationKey?: string | null } = { limit: input.limit, paginationKey: input.paginationKey },
+  ): Promise<ProgramAccountsRpcResult> => {
     const config: Record<string, unknown> = {
       encoding: 'base64',
       withContext: true,
@@ -627,8 +717,8 @@ export async function queryProgramAccounts(opts: {
     }
 
     if (method === 'getProgramAccountsV2') {
-      config.limit = input.limit
-      if (input.paginationKey) config.paginationKey = input.paginationKey
+      config.limit = page.limit
+      if (page.paginationKey) config.paginationKey = page.paginationKey
       if (input.changedSinceSlot != null) config.changedSinceSlot = input.changedSinceSlot
     }
 
@@ -698,6 +788,15 @@ export async function queryProgramAccounts(opts: {
     }
   }
 
+  let pages = 1
+  let scanIncomplete = false
+  if (rpcResult.method === 'getProgramAccountsV2') {
+    const continued = await continueV2Pagination(rpcResult, input.limit, (page) => fetchPage('getProgramAccountsV2', page), opts.pagination)
+    rpcResult = continued.result
+    pages = continued.pages
+    scanIncomplete = continued.scanIncomplete
+  }
+
   const limited = rpcResult.accounts.slice(0, input.limit)
 
   const accounts = []
@@ -727,6 +826,8 @@ export async function queryProgramAccounts(opts: {
     slot: rpcResult.slot,
     paginationKey: rpcResult.paginationKey,
     rpcMethod: rpcResult.method,
+    rpcPages: pages,
+    scanIncomplete,
     filtersApplied,
     count: accounts.length,
     accounts,

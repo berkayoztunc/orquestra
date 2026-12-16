@@ -599,19 +599,144 @@ describe('queryProgramAccounts', () => {
       cluster: 'mainnet-beta',
       input: {
         accountType: 'Counter',
-        limit: 10,
+        limit: 1,
         paginationKey: 'cursor',
         changedSinceSlot: 123,
       },
     })
 
     expect(rpcBody.method).toBe('getProgramAccountsV2')
-    expect(rpcBody.params[1].limit).toBe(10)
+    expect(rpcBody.params[1].limit).toBe(1)
     expect(rpcBody.params[1].paginationKey).toBe('cursor')
     expect(rpcBody.params[1].changedSinceSlot).toBe(123)
     expect(result.rpcMethod).toBe('getProgramAccountsV2')
     expect(result.paginationKey).toBe('next_cursor')
     expect(result.accounts[0].data).toEqual({ authority: AUTHORITY, count: 9 })
+  })
+
+  describe('getProgramAccountsV2 auto-pagination', () => {
+    const HELIUS = 'https://mainnet.helius-rpc.com/?api-key=test'
+
+    async function counterRpcAccount(n: number) {
+      return {
+        pubkey: `Counter${n}`,
+        account: { data: [await counterAccountBase64(BigInt(n)), 'base64'], executable: false, lamports: 1, owner: PROGRAM_ID, rentEpoch: 0 },
+      }
+    }
+
+    /** Serves `pages` in order; records each request's limit and paginationKey. */
+    function servePages(pages: Array<{ accounts: unknown[]; paginationKey: string | null }>) {
+      const requests: Array<{ limit: number; paginationKey?: string }> = []
+      globalThis.fetch = mock(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(init?.body as string)
+        expect(body.method).toBe('getProgramAccountsV2')
+        requests.push({ limit: body.params[1].limit, paginationKey: body.params[1].paginationKey })
+        const page = pages[requests.length - 1] ?? { accounts: [], paginationKey: 'never-ending' }
+        return new Response(JSON.stringify({ result: { context: { slot: 700 + requests.length }, value: page } }))
+      }) as any
+      return requests
+    }
+
+    test('keeps paging past empty filtered pages until the match turns up and the scan ends', async () => {
+      const match = await counterRpcAccount(7)
+      const requests = servePages([
+        { accounts: [], paginationKey: 'c1' },
+        { accounts: [], paginationKey: 'c2' },
+        { accounts: [match], paginationKey: 'c3' },
+        { accounts: [], paginationKey: null },
+      ])
+
+      const result = await queryProgramAccounts({
+        idl: anchorIdl,
+        programId: PROGRAM_ID,
+        rpcUrl: HELIUS,
+        cluster: 'mainnet-beta',
+        input: { accountType: 'Counter', limit: 5 },
+      })
+
+      expect(result.count).toBe(1)
+      expect(result.accounts[0].data).toEqual({ authority: AUTHORITY, count: 7 })
+      expect(result.paginationKey).toBeNull()
+      expect(result.scanIncomplete).toBe(false)
+      expect(result.rpcPages).toBe(4)
+      expect(result.slot).toBe(704)
+      expect(requests.map((r) => r.paginationKey)).toEqual([undefined, 'c1', 'c2', 'c3'])
+      // ×10 after each empty page, then sized from the observed match rate (1 per 555 scanned, 4 missing).
+      expect(requests.map((r) => r.limit)).toEqual([5, 50, 500, 2220])
+    })
+
+    test('stops as soon as limit matches are collected and keeps the next cursor', async () => {
+      const requests = servePages([
+        { accounts: [], paginationKey: 'c1' },
+        { accounts: [await counterRpcAccount(1)], paginationKey: 'c2' },
+      ])
+
+      const result = await queryProgramAccounts({
+        idl: anchorIdl,
+        programId: PROGRAM_ID,
+        rpcUrl: HELIUS,
+        cluster: 'mainnet-beta',
+        input: { accountType: 'Counter', limit: 1 },
+      })
+
+      expect(requests).toHaveLength(2)
+      expect(result.count).toBe(1)
+      expect(result.paginationKey).toBe('c2')
+      expect(result.scanIncomplete).toBe(false)
+    })
+
+    test('reports an incomplete scan when the page budget runs out', async () => {
+      const requests = servePages([])
+
+      const result = await queryProgramAccounts({
+        idl: anchorIdl,
+        programId: PROGRAM_ID,
+        rpcUrl: HELIUS,
+        cluster: 'mainnet-beta',
+        input: { accountType: 'Counter', limit: 5 },
+        pagination: { maxPages: 3 },
+      })
+
+      expect(requests).toHaveLength(3)
+      expect(result.count).toBe(0)
+      expect(result.scanIncomplete).toBe(true)
+      expect(result.paginationKey).toBe('never-ending')
+      expect(result.rpcPages).toBe(3)
+    })
+
+    test('never exceeds the Helius page-size ceiling', async () => {
+      const requests = servePages([])
+
+      await queryProgramAccounts({
+        idl: anchorIdl,
+        programId: PROGRAM_ID,
+        rpcUrl: HELIUS,
+        cluster: 'mainnet-beta',
+        input: { accountType: 'Counter', limit: 100 },
+        pagination: { maxPages: 4 },
+      })
+
+      expect(requests.map((r) => r.limit)).toEqual([100, 1000, 10_000, 10_000])
+    })
+
+    test('on overshoot, drops the surplus and resumes from the start of that page so nothing is skipped', async () => {
+      servePages([
+        { accounts: [await counterRpcAccount(1)], paginationKey: 'c1' },
+        { accounts: [await counterRpcAccount(2), await counterRpcAccount(3), await counterRpcAccount(4)], paginationKey: 'c2' },
+      ])
+
+      const result = await queryProgramAccounts({
+        idl: anchorIdl,
+        programId: PROGRAM_ID,
+        rpcUrl: HELIUS,
+        cluster: 'mainnet-beta',
+        input: { accountType: 'Counter', limit: 3 },
+      })
+
+      expect(result.accounts.map((a) => a.address)).toEqual(['Counter1', 'Counter2', 'Counter3'])
+      expect(result.paginationKey).toBe('c1')
+      expect(result.scanIncomplete).toBe(false)
+    })
   })
 
   test('retries with getProgramAccountsV2 when legacy RPC asks for pagination', async () => {

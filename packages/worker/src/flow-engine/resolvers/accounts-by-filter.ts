@@ -27,6 +27,11 @@ export interface ResolveAccountsByFilterInput {
 export interface ResolveAccountsByFilterOutput {
   accounts: { address: string; data: Record<string, unknown> | null }[]
   count: number
+  /**
+   * False when the RPC scan stopped on its page/time budget before finding `limit`
+   * matches: an empty result is then not proof that no matching account exists.
+   */
+  complete: boolean
 }
 
 function inferCluster(rpcUrl: string): 'mainnet-beta' | 'devnet' | 'testnet' {
@@ -63,6 +68,7 @@ const resolveAccountsByFilterNode: NodeImplementation<ResolveAccountsByFilterInp
     return {
       accounts: result.accounts.map((acc) => ({ address: acc.address, data: acc.data })),
       count: result.count,
+      complete: !result.scanIncomplete,
     }
   },
 }

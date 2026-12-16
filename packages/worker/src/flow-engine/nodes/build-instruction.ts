@@ -20,6 +20,7 @@
  */
 
 import { fetchProjectIdl } from '../../services/idl-registry'
+import { describeIdlStaleness, getIdlStaleness } from '../../services/idl-staleness'
 import { buildTransaction, type RiskLevel } from '../../services/tx-builder'
 import { rpcUrlHost } from '../../utils/solana-rpc'
 import type { FlowInstruction, NodeContext, NodeImplementation } from '../types'
@@ -96,6 +97,15 @@ const buildInstructionNode: NodeImplementation<BuildInstructionInput, BuildInstr
         isWritable: acc.isWritable,
       })),
       data: hexToBase64(response.instruction.data),
+    }
+
+    const staleness = await getIdlStaleness(ctx.cache, ctx.db, input.projectId)
+    if (staleness) {
+      return {
+        instruction,
+        riskLevel: 'high',
+        riskReasons: [describeIdlStaleness(staleness), ...response.riskReasons],
+      }
     }
 
     return { instruction, riskLevel: response.riskLevel, riskReasons: response.riskReasons }

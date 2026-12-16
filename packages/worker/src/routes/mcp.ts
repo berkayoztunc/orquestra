@@ -510,7 +510,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         // ── Codama v2 branch ───────────────────────────────────────────────
         if (isCodamaV2(data.idl)) {
           lines.push(...renderCodamaV2Instructions(data.idl as unknown as CodamaV2IDL))
-          return { content: [{ type: 'text', text: provenanceBanner(data.idlSource) + lines.join('\n') }] }
+          return { content: [{ type: 'text', text: provenanceBanner(data.idlSource, data.idlStaleness) + lines.join('\n') }] }
         }
 
         // ── Codama branch ──────────────────────────────────────────────────
@@ -541,7 +541,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
               lines.push('')
             }
           }
-          return { content: [{ type: 'text', text: provenanceBanner(data.idlSource) + lines.join('\n') }] }
+          return { content: [{ type: 'text', text: provenanceBanner(data.idlSource, data.idlStaleness) + lines.join('\n') }] }
         }
 
         // ── Anchor branch ──────────────────────────────────────────────────
@@ -581,7 +581,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           }
         }
 
-        return { content: [{ type: 'text', text: provenanceBanner(data.idlSource) + lines.join('\n') }] }
+        return { content: [{ type: 'text', text: provenanceBanner(data.idlSource, data.idlStaleness) + lines.join('\n') }] }
       } catch (err: any) {
         return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
       }
@@ -684,7 +684,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         ]
 
         // Manually uploaded IDL (no on-chain IDL): say so up front, right where the agent is about to sign.
-        return { content: [{ type: 'text', text: provenanceBanner(data.idlSource) + output.join('\n') }] }
+        return { content: [{ type: 'text', text: provenanceBanner(data.idlSource, data.idlStaleness) + output.join('\n') }] }
       } catch (err: any) {
         return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
       }
@@ -766,7 +766,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           lines.push('', 'Next: call `build_instruction` with the same args, then sign and send.')
         }
 
-        return { content: [{ type: 'text', text: provenanceBanner(data.idlSource) + lines.join('\n') }] }
+        return { content: [{ type: 'text', text: provenanceBanner(data.idlSource, data.idlStaleness) + lines.join('\n') }] }
       } catch (err: any) {
         return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
       }

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { generateDocumentation } from '../services/doc-generator'
 import type { AnchorIDL } from '../services/idl-parser'
 import { provenanceBanner } from '../services/idl-provenance'
+import { getIdlStaleness } from '../services/idl-staleness'
 
 type Env = {
   Variables: Record<string, unknown>
@@ -222,7 +223,7 @@ app.get('/project/:projectId/llms.txt', async (c) => {
 
     // Disclosure first, applied at serve time so cached docs / `custom_docs` cannot drop it.
     const idlSource = (idlSourceRes?.results?.[0] as { idl_source?: string | null } | undefined)?.idl_source ?? null
-    const llmsText = provenanceBanner(idlSource) + [
+    const llmsText = provenanceBanner(idlSource, await getIdlStaleness(c.env.CACHE, c.env.DB, projectId)) + [
       '# Orquestra llms.txt',
       `Project: ${projectName}`,
       `Project ID: ${projectId}`,

@@ -3,7 +3,9 @@ import { ingestKeyMiddleware } from '../middleware/auth'
 import { recordWorkflowInstance } from '../services/workflow-registry'
 import { computePipelineHealth, runPipelineHealthCheck, startCandidatesImport, HEALTH_KV_KEY } from '../services/pipeline-health'
 import { importProgramMetrics } from '../services/program-metrics'
-import { fetchWithTimeout } from '../utils/solana-rpc'
+import { buildBackgroundRpcUrlList, fetchWithTimeout } from '../utils/solana-rpc'
+import { listStaleIdls, refreshIdlStaleness } from '../services/idl-staleness'
+import { rpcErrorResponse } from '../middleware/error-handler'
 import { getAnalyticsSummary } from '../services/analytics'
 import { deleteProjectIdlCache } from '../services/idl-cache'
 import { invalidateCache } from '../middleware/cache'
@@ -169,6 +171,50 @@ app.get('/sync/status', async (c) => {
   } catch (err) {
     console.error('[admin] sync/status error:', err)
     return c.json({ error: 'Failed to fetch sync status', details: String(err) }, 500)
+  }
+})
+
+// ── Stale IDLs ────────────────────────────────────────────────────────────────
+
+/**
+ * GET /api/admin/sync/stale-idls
+ *
+ * Projects whose program was upgraded after their newest stored IDL and that have
+ * no on-chain IDL for the sync to follow (verdicts written by the IDL sync, see
+ * services/idl-staleness.ts). Ingest-key only: the list covers private projects.
+ */
+app.get('/sync/stale-idls', ingestKeyMiddleware, async (c) => {
+  try {
+    const stale = await listStaleIdls(c.env.CACHE)
+    return c.json({ count: stale.length, projects: stale })
+  } catch (err) {
+    console.error('[admin] sync/stale-idls error:', err)
+    return c.json({ error: 'Failed to list stale IDLs', details: String(err) }, 500)
+  }
+})
+
+/**
+ * POST /api/admin/sync/check-idl-staleness/:projectId
+ *
+ * Re-evaluates one project's stale-IDL verdict now instead of waiting for the next
+ * sync run. Returns the verdict, or null when it cannot be judged (no stored IDL,
+ * or a program the upgradeable loader does not own).
+ */
+app.post('/sync/check-idl-staleness/:projectId', ingestKeyMiddleware, async (c) => {
+  const projectId = c.req.param('projectId')
+  try {
+    const project = (await c.env.DB
+      .prepare('SELECT id, program_id FROM projects WHERE id = ?')
+      .bind(projectId)
+      .first()) as { id: string; program_id: string } | null
+    if (!project) return c.json({ error: 'Project not found' }, 404)
+    const verdict = await refreshIdlStaleness(c.env.DB, c.env.CACHE, buildBackgroundRpcUrlList(c.env), project)
+    return c.json({ projectId, verdict })
+  } catch (err) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
+    console.error('[admin] sync/check-idl-staleness error:', err)
+    return c.json({ error: 'Failed to check IDL staleness', details: String(err) }, 500)
   }
 })
 

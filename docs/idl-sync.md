@@ -32,6 +32,25 @@ finish with final counts and `status` (`running` → `complete` | `partial`).
 
 ---
 
+## Stale IDLs (programs without an on-chain IDL)
+
+Programs that publish no on-chain IDL (Steel/native programs, or any program whose IDL was
+uploaded by hand) are `skipped` by the sync, so their stored IDL can fall behind a program
+upgrade unnoticed. For every such project the sync also reads the program's last deploy
+slot from its ProgramData account and compares its block time with the creation time of
+the newest stored IDL version (`services/idl-staleness.ts`). The verdict lives in the
+`CACHE` KV under `idl-stale:<projectId>` and is rewritten only when the deploy slot or the
+IDL version changes. Non-upgradeable programs are not judged.
+
+While the newest IDL is stale, MCP tool output, `llms.txt`, the docs endpoint and the
+project API (`idlStaleness`) carry a warning, and `orquestra.build_instruction@1` reports
+`riskLevel: "high"` with the reason. Uploading a newer IDL version clears it at once.
+
+- `GET /api/admin/sync/stale-idls` (ingest key) lists stale projects.
+- `POST /api/admin/sync/check-idl-staleness/:projectId` (ingest key) re-checks one now.
+
+---
+
 ## Cloudflare Workers limits
 
 | Plan | Cron CPU limit | Practical program capacity per run |

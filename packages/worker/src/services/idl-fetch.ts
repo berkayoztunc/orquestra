@@ -10,6 +10,7 @@ import type { AnchorIDL } from './idl-parser'
 import { MemoCache } from '../utils/memo-cache'
 import { getVisibleProject } from './project-visibility'
 import { latestIdlSource } from './idl-provenance'
+import { getIdlStaleness, type IdlStaleness } from './idl-staleness'
 
 export type FetchedIDL = {
   idl: AnchorIDL
@@ -18,11 +19,15 @@ export type FetchedIDL = {
   cpiMd: string | null
   /** `idl_source` of the latest version: 'anchor' | 'pmp' (on-chain) | 'manual' (uploaded, unverified). */
   idlSource: string | null
+  /** Set when the program was upgraded after this (non-syncable) IDL was stored. */
+  idlStaleness?: IdlStaleness | null
 }
 
 export type IdlFetchEnv = {
   DB?: D1Database
   IDLS?: KVNamespace
+  /** Holds stale-IDL verdicts (services/idl-staleness.ts). */
+  CACHE?: KVNamespace
 }
 
 // Warm-isolate memo: skips the KV read + JSON.parse of large IDLs on repeated
@@ -34,7 +39,10 @@ export async function fetchIDL(projectId: string, env: IdlFetchEnv): Promise<Fet
   if (memoized) return memoized
 
   const result = await fetchIDLUncached(projectId, env)
-  if (result) idlMemo.set(projectId, result)
+  if (result) {
+    result.idlStaleness = await getIdlStaleness(env.CACHE, env.DB, projectId)
+    idlMemo.set(projectId, result)
+  }
   return result
 }
 

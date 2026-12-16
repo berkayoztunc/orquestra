@@ -1,4 +1,5 @@
 import type { D1Database, KVNamespace } from '@cloudflare/workers-types'
+import { refreshIdlStaleness } from './idl-staleness'
 import { fetchIdlWithSource, hasProgramOwnedAnchorIdlAccount, getIdlAccountAddress, getAnchorIdlPdaAddress } from './idl-fetcher'
 import { identifyProgram, extractInstructionNames, extractAccountNames, toTitleCase } from './ai-categorization'
 import { setCategoryAndAliases } from './search'
@@ -183,7 +184,17 @@ async function syncProject(
   } catch {
     return { ...base, status: 'skipped', isFirstVersion: false }
   }
-  if (!onChain) return { ...base, status: 'skipped', isFirstVersion: false }
+  if (!onChain) {
+    // No on-chain IDL to follow, so this project's stored IDL (typically uploaded
+    // by hand) can only go stale silently. Record whether the program was upgraded
+    // after it; best-effort, never fails the sync.
+    try {
+      await withTimeout(refreshIdlStaleness(db, cache, rpcUrls, project), PROGRAM_TIMEOUT_MS)
+    } catch {
+      // RPC/KV hiccup: the next run re-checks.
+    }
+    return { ...base, status: 'skipped', isFirstVersion: false }
+  }
 
   // Seed/update the cursor now that a full fetch happened — only 1 extra
   // light getSignaturesForAddress(limit:1) call, on changed projects only.

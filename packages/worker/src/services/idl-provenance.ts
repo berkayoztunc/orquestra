@@ -11,6 +11,8 @@
  * surface that hands an IDL to a person or an agent must say so.
  */
 
+import { describeIdlStaleness, type IdlStaleness } from './idl-staleness'
+
 export type IdlSource = 'anchor' | 'pmp' | 'manual'
 
 export interface IdlProvenance {
@@ -42,9 +44,11 @@ export function idlProvenance(idlSource: string | null | undefined): IdlProvenan
 }
 
 /** One-line markdown banner for text outputs (llms.txt, MCP tool results). Empty string when on-chain sourced. */
-export function provenanceBanner(idlSource: string | null | undefined): string {
+export function provenanceBanner(idlSource: string | null | undefined, staleness?: IdlStaleness | null): string {
   const p = idlProvenance(idlSource)
-  return p.notice ? `> ⚠️ **Manually uploaded IDL — no on-chain IDL.** ${p.notice}\n\n` : ''
+  const manual = p.notice ? `> ⚠️ **Manually uploaded IDL — no on-chain IDL.** ${p.notice}\n\n` : ''
+  const stale = staleness ? `> ⚠️ **${describeIdlStaleness(staleness)}**\n\n` : ''
+  return stale + manual
 }
 
 // ─── Comparing an uploaded IDL with the on-chain one ─────────────────────────

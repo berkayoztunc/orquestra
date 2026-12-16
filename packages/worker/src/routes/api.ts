@@ -27,6 +27,7 @@ import { deleteProjectIdlCache } from '../services/idl-cache'
 import { validateTxOptions, TxOptionError } from '../services/tx-v1'
 import { idlProvenance, provenanceBanner, latestIdlSource, NOT_MANUAL_IDL_SQL, parseSecure, SECURE_FALSE_HINT } from '../services/idl-provenance'
 import { rpcErrorResponse } from '../middleware/error-handler'
+import { getIdlStaleness } from '../services/idl-staleness'
 
 function getCurrentTimestamp(): string {
   return new Date().toISOString()
@@ -468,6 +469,8 @@ app.get('/projects/by-program/:programId', optionalAuthMiddleware, async (c) => 
           latestVersionDate: latestIdlResult?.created_at,
           // Where the IDL came from; `notice` is non-null for manually uploaded (unverified) IDLs.
           provenance: idlProvenance((latestIdlResult as any)?.idl_source),
+          // Non-null when the program was upgraded after this (non-syncable) IDL was stored.
+          idlStaleness: await getIdlStaleness(c.env?.CACHE, db, project.id as string),
           socials: {
             website: (socialsResult as any)?.website || categoryResult?.website || null,
             twitter: (socialsResult as any)?.twitter || categoryResult?.twitter || null,
@@ -631,6 +634,7 @@ app.get('/projects/:projectId', optionalAuthMiddleware, async (c) => {
         latestVersion: latestIdlResult?.version || 0,
         latestVersionDate: latestIdlResult?.created_at,
         provenance: idlProvenance((latestIdlResult as any)?.idl_source),
+        idlStaleness: await getIdlStaleness(c.env?.CACHE, db, projectId),
         // Owner-edited project_socials wins per-field; Helius-verified data
         // (program_categories, from services/helius-identity.ts) fills in
         // whatever the owner hasn't set themselves.
@@ -1515,7 +1519,7 @@ app.get('/:projectId/docs', optionalAuthMiddleware, async (c) => {
     // Disclosure for manually uploaded IDLs — applied at serve time on every path below, so cached
     // docs and owner-written `custom_docs` cannot drop it.
     const idlSource = await latestIdlSource(db, projectId)
-    const banner = provenanceBanner(idlSource)
+    const banner = provenanceBanner(idlSource, await getIdlStaleness(c.env?.CACHE, db, projectId))
     const provenance = idlProvenance(idlSource)
 
     // If owner has custom docs, serve those

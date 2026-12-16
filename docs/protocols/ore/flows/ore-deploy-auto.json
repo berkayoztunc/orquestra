@@ -1,0 +1,221 @@
+{
+ "fdl": "1.0",
+ "meta": {
+  "slug": "ore-deploy-auto",
+  "name": "ORE: Auto-Checkpoint + Deploy",
+  "description": "One call to keep mining: if your miner's previous round still needs checkpointing, this bundles checkpoint + deploy into a single atomic transaction; otherwise it's just deploy. All accounts are derived on-chain from your wallet alone.",
+  "intent": "deploy",
+  "protocol": "ore",
+  "programs": [
+   "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+  ],
+  "networks": [
+   "mainnet-beta"
+  ]
+ },
+ "inputs": {
+  "wallet": {
+   "type": "pubkey",
+   "description": "Miner authority + fee payer"
+  },
+  "amount": {
+   "type": "u64",
+   "description": "Lamports to deploy to the selected squares"
+  },
+  "squares": {
+   "type": "u32",
+   "description": "Bitmask of squares to deploy to (field N = 1 << (N-1))"
+  }
+ },
+ "outputs": {
+  "transactions": {
+   "type": "transaction[]",
+   "description": "Composed unsigned v0 transaction(s) \u2014 access via tx.transactions."
+  }
+ },
+ "nodes": [
+  {
+   "id": "automationPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "automation",
+     {
+      "kind": "pubkey",
+      "value": "$inputs.wallet"
+     }
+    ]
+   }
+  },
+  {
+   "id": "boardPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "board"
+    ]
+   }
+  },
+  {
+   "id": "configPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "config"
+    ]
+   }
+  },
+  {
+   "id": "minerPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "miner",
+     {
+      "kind": "pubkey",
+      "value": "$inputs.wallet"
+     }
+    ]
+   }
+  },
+  {
+   "id": "board",
+   "type": "resolve.account_data@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "address": "$boardPda.address",
+    "accountType": "Board"
+   }
+  },
+  {
+   "id": "roundPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "round",
+     {
+      "kind": "u64",
+      "value": "$board.data.round_id"
+     }
+    ]
+   }
+  },
+  {
+   "id": "entropyVar",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "3jSkUuYBoJzQPMEzTvkDFXCZUBksPamrVhrnHR9igu2X",
+    "seeds": [
+     "var",
+     {
+      "kind": "pubkey",
+      "value": "$boardPda.address"
+     },
+     {
+      "kind": "u64",
+      "value": "0"
+     }
+    ]
+   }
+  },
+  {
+   "id": "treasuryPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "treasury"
+    ]
+   }
+  },
+  {
+   "id": "miner",
+   "type": "resolve.account_data@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "address": "$minerPda.address",
+    "accountType": "Miner"
+   }
+  },
+  {
+   "id": "prevRoundPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "round",
+     {
+      "kind": "u64",
+      "value": "$miner.data.round_id"
+     }
+    ]
+   },
+   "if": "$miner.exists && $miner.data.checkpoint_id < $miner.data.round_id && $miner.data.round_id < $board.data.round_id"
+  },
+  {
+   "id": "checkpointIx",
+   "type": "orquestra.build_instruction@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "instruction": "checkpoint",
+    "accounts": {
+     "signer": "$inputs.wallet",
+     "board": "$boardPda.address",
+     "miner": "$minerPda.address",
+     "round": "$prevRoundPda.address",
+     "treasury": "$treasuryPda.address",
+     "systemProgram": "11111111111111111111111111111111",
+     "authority": "$inputs.wallet",
+     "automation": "$automationPda.address"
+    },
+    "args": {},
+    "feePayer": "$inputs.wallet"
+   },
+   "if": "$miner.exists && $miner.data.checkpoint_id < $miner.data.round_id && $miner.data.round_id < $board.data.round_id"
+  },
+  {
+   "id": "deployIx",
+   "type": "orquestra.build_instruction@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "instruction": "deploy",
+    "accounts": {
+     "signer": "$inputs.wallet",
+     "authority": "$inputs.wallet",
+     "automation": "$automationPda.address",
+     "board": "$boardPda.address",
+     "config": "$configPda.address",
+     "miner": "$minerPda.address",
+     "round": "$roundPda.address",
+     "systemProgram": "11111111111111111111111111111111",
+     "oreProgram": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+     "entropyVar": "$entropyVar.address",
+     "entropyProgram": "3jSkUuYBoJzQPMEzTvkDFXCZUBksPamrVhrnHR9igu2X",
+     "treasury": "$treasuryPda.address"
+    },
+    "args": {
+     "amount": "$inputs.amount",
+     "squares": "$inputs.squares"
+    },
+    "feePayer": "$inputs.wallet"
+   }
+  },
+  {
+   "id": "tx",
+   "type": "solana.compose_transaction@1",
+   "in": {
+    "feePayer": "$inputs.wallet",
+    "instructions": [
+     "$checkpointIx.instruction?",
+     "$deployIx.instruction"
+    ],
+    "simulate": true
+   }
+  }
+ ]
+}

@@ -1,0 +1,1719 @@
+{
+  "version": "4.0.0",
+  "name": "ore",
+  "accounts": [
+    {
+      "name": "Automation",
+      "discriminator": [
+        100,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "docs": [
+        "Automation parameters for automated mining deployments."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "balance",
+            "type": "u64"
+          },
+          {
+            "name": "executor",
+            "type": "publicKey"
+          },
+          {
+            "name": "fee",
+            "type": "u64"
+          },
+          {
+            "name": "strategy",
+            "type": "u64"
+          },
+          {
+            "name": "mask",
+            "type": "u64"
+          },
+          {
+            "name": "reload",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Board",
+      "discriminator": [
+        105,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "docs": [
+        "Global round tracking for the mining game."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "round_id",
+            "type": "u64"
+          },
+          {
+            "name": "start_slot",
+            "type": "u64"
+          },
+          {
+            "name": "end_slot",
+            "type": "u64"
+          },
+          {
+            "name": "production_cost_ema",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Config",
+      "discriminator": [
+        101,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "docs": [
+        "Program configuration state."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": {
+              "defined": "AdminConfig"
+            }
+          },
+          {
+            "name": "protocol",
+            "type": {
+              "defined": "ProtocolConfig"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Miner",
+      "discriminator": [
+        103,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "docs": [
+        "Tracks a miner's deployed SOL and reward balances."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "auto_return",
+            "type": "u64"
+          },
+          {
+            "name": "checkpoint_id",
+            "type": "u64"
+          },
+          {
+            "name": "checkpoint_fee",
+            "type": "u64"
+          },
+          {
+            "name": "deployed",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "mass",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "cumulative",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "round_id",
+            "type": "u64"
+          },
+          {
+            "name": "rewards_factor",
+            "type": {
+              "defined": "Numeric"
+            }
+          },
+          {
+            "name": "rewards_sol",
+            "type": "u64"
+          },
+          {
+            "name": "refined_ore",
+            "type": "u64"
+          },
+          {
+            "name": "rewards_ore",
+            "type": "u64"
+          },
+          {
+            "name": "last_claim_ore_at",
+            "type": "i64"
+          },
+          {
+            "name": "last_claim_sol_at",
+            "type": "i64"
+          },
+          {
+            "name": "lifetime_rewards_ore",
+            "type": "u64"
+          },
+          {
+            "name": "lifetime_deployed",
+            "type": "u64"
+          },
+          {
+            "name": "lifetime_rewards_sol",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Round",
+      "discriminator": [
+        109,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "docs": [
+        "State for a single mining round."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "deployed",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "mass",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "count",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "slot_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "expires_at",
+            "type": "u64"
+          },
+          {
+            "name": "motherlode",
+            "type": "u64"
+          },
+          {
+            "name": "rent_payer",
+            "type": "publicKey"
+          },
+          {
+            "name": "rewards",
+            "type": {
+              "array": [
+                "u64",
+                25
+              ]
+            }
+          },
+          {
+            "name": "total_vaulted",
+            "type": "u64"
+          },
+          {
+            "name": "total_returned_sol",
+            "type": "u64"
+          },
+          {
+            "name": "total_miners",
+            "type": "u64"
+          },
+          {
+            "name": "top_miner",
+            "type": "publicKey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Treasury",
+      "discriminator": [
+        104,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "docs": [
+        "Singleton treasury account tracking protocol balances."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "motherlode",
+            "type": "u64"
+          },
+          {
+            "name": "miner_rewards_factor",
+            "type": {
+              "defined": "Numeric"
+            }
+          },
+          {
+            "name": "total_refined",
+            "type": "u64"
+          },
+          {
+            "name": "total_unclaimed",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "AdminConfig",
+      "docs": [
+        "Admin configuration."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "fee_collector",
+            "type": "publicKey"
+          },
+          {
+            "name": "fee_rate",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ProtocolConfig",
+      "docs": [
+        "Protocol configuration."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "authority",
+            "type": "publicKey"
+          },
+          {
+            "name": "fee_collector",
+            "type": "publicKey"
+          },
+          {
+            "name": "fee_rate",
+            "type": "u64"
+          },
+          {
+            "name": "intermission_slots",
+            "type": "u64"
+          },
+          {
+            "name": "round_slots",
+            "type": "u64"
+          },
+          {
+            "name": "entropy_var_address",
+            "type": "publicKey"
+          },
+          {
+            "name": "entropy_program_id",
+            "type": "publicKey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Numeric",
+      "docs": [
+        "Fixed-point helper backed by I80F48 from the steel crate."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "bits",
+            "type": {
+              "array": [
+                "u8",
+                16
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "events": [
+    {
+      "name": "ResetEvent",
+      "discriminator": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fields": [
+        {
+          "name": "disc",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "round_id",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "start_slot",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "end_slot",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "winning_square",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "top_miner",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "num_winners",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "motherlode",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "total_deployed",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "total_vaulted",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "total_returned_sol",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "total_minted",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "ts",
+          "type": "i64",
+          "index": false
+        },
+        {
+          "name": "rng",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "deployed_winning_square",
+          "type": "u64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "BuryEvent",
+      "discriminator": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fields": [
+        {
+          "name": "disc",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "ore_buried",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "ore_shared",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "sol_amount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "new_circulating_supply",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "ts",
+          "type": "i64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "DeployEvent",
+      "discriminator": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fields": [
+        {
+          "name": "disc",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "amount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "mask",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "round_id",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "signer",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "strategy",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "total_squares",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "ts",
+          "type": "i64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "LiqEvent",
+      "discriminator": [
+        3,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fields": [
+        {
+          "name": "disc",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "sol_amount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "recipient",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "ts",
+          "type": "i64",
+          "index": false
+        }
+      ]
+    },
+    {
+      "name": "ClaimEvent",
+      "discriminator": [
+        4,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "fields": [
+        {
+          "name": "disc",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "authority",
+          "type": "publicKey",
+          "index": false
+        },
+        {
+          "name": "amount",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "claim_type",
+          "type": "u64",
+          "index": false
+        },
+        {
+          "name": "ts",
+          "type": "i64",
+          "index": false
+        }
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 0,
+      "name": "AmountTooSmall",
+      "msg": "Amount too small"
+    },
+    {
+      "code": 1,
+      "name": "NotAuthorized",
+      "msg": "Not authorized"
+    },
+    {
+      "code": 2,
+      "name": "InvalidExecutor",
+      "msg": "Invalid executor"
+    }
+  ],
+  "metadata": {
+    "address": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "origin": "steel",
+    "notes": "Based on regolith-labs/ore api/idl.json 4.0.0 (account layouts match mainnet). Instruction accounts for deploy, checkpoint, claimSol and claimOre corrected to match api/src/sdk.rs and verified by mainnet simulation on 2026-12-16. Other instructions are unchanged from the upstream file. Discriminators of bury (24) and newVar (19) and the automate reload arg follow api/src/instruction.rs; setAdmin was removed (its discriminant now belongs to UpdateProtocolConfig). Those were not simulated."
+  },
+  "instructions": [
+    {
+      "name": "automate",
+      "docs": [
+        "Configures or closes a miner automation account.",
+        "Automation PDA seeds: [\"automation\", signer].",
+        "Miner PDA seeds: [\"miner\", signer]."
+      ],
+      "discriminator": [
+        0
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "automation",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "executor",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "miner",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "deposit",
+          "type": "u64"
+        },
+        {
+          "name": "fee",
+          "type": "u64"
+        },
+        {
+          "name": "mask",
+          "type": "u64"
+        },
+        {
+          "name": "strategy",
+          "type": "u8"
+        },
+        {
+          "name": "reload",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "checkpoint",
+      "docs": [
+        "Settles miner rewards for a completed round.",
+        "Treasury PDA seeds: [\"treasury\"]."
+      ],
+      "discriminator": [
+        2
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "authority",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Miner authority (the signer itself unless an automation executor checkpoints for it)."
+          ]
+        },
+        {
+          "name": "automation",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  116,
+                  111,
+                  109,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  97,
+                  114,
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "miner",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  105,
+                  110,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "round",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  111,
+                  117,
+                  110,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "miner.round_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  114,
+                  101,
+                  97,
+                  115,
+                  117,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claimSol",
+      "docs": [
+        "Claims SOL rewards from the miner account."
+      ],
+      "discriminator": [
+        3
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  97,
+                  114,
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "miner",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  105,
+                  110,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "oreProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claimOre",
+      "docs": [
+        "Claims ORE token rewards from the treasury vault."
+      ],
+      "discriminator": [
+        4
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  97,
+                  114,
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "miner",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  105,
+                  110,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "isMut": true,
+          "isSigner": false,
+          "address": "oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp"
+        },
+        {
+          "name": "recipient",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Signer's ORE associated token account (created if missing)."
+          ]
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  114,
+                  101,
+                  97,
+                  115,
+                  117,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasuryTokens",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Treasury's ORE associated token account."
+          ]
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "associatedTokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "name": "oreProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+        }
+      ],
+      "args": [
+        {
+          "name": "bps",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "close",
+      "docs": [
+        "Closes an expired round account and returns rent to the payer.",
+        "Round PDA seeds: [\"round\", round_id].",
+        "Treasury PDA seeds: [\"treasury\"]."
+      ],
+      "discriminator": [
+        5
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": false,
+          "isSigner": true
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "rentPayer",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "round",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "deploy",
+      "docs": [
+        "Deploys SOL to selected squares for the current round.",
+        "Automation PDA seeds: [\"automation\", authority].",
+        "Config PDA seeds: [\"config\"].",
+        "Miner PDA seeds: [\"miner\", authority].",
+        "Round PDA seeds: [\"round\", board.round_id]."
+      ],
+      "discriminator": [
+        6
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "authority",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "automation",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  117,
+                  116,
+                  111,
+                  109,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  97,
+                  114,
+                  100
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "config",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "miner",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  105,
+                  110,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "authority"
+              }
+            ]
+          }
+        },
+        {
+          "name": "round",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  111,
+                  117,
+                  110,
+                  100
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "board.round_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  116,
+                  114,
+                  101,
+                  97,
+                  115,
+                  117,
+                  114,
+                  121
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "oreProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+        },
+        {
+          "name": "entropyVar",
+          "isMut": true,
+          "isSigner": false,
+          "docs": [
+            "Entropy var PDA of the entropy program: [\"var\", board, 0u64]."
+          ]
+        },
+        {
+          "name": "entropyProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "3jSkUuYBoJzQPMEzTvkDFXCZUBksPamrVhrnHR9igu2X"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "squares",
+          "type": "u32"
+        }
+      ]
+    },
+    {
+      "name": "log",
+      "docs": [
+        "Emits an arbitrary log message from the board PDA.",
+        "Bytes following the discriminator are logged verbatim."
+      ],
+      "discriminator": [
+        8
+      ],
+      "accounts": [
+        {
+          "name": "board",
+          "isMut": false,
+          "isSigner": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "reset",
+      "docs": [
+        "Finalizes the current round, mints rewards, and opens the next round.",
+        "Board PDA seeds: [\"board\"].",
+        "Treasury PDA seeds: [\"treasury\"].",
+        "Round PDA seeds: [\"round\", board.round_id] and [\"round\", board.round_id + 1]."
+      ],
+      "discriminator": [
+        9
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": true,
+          "isSigner": true
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "config",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "feeCollector",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "mint",
+          "isMut": true,
+          "isSigner": false,
+          "address": "oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp"
+        },
+        {
+          "name": "round",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "roundNext",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "topMiner",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "treasuryTokens",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "oreProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+        },
+        {
+          "name": "slotHashesSysvar",
+          "isMut": false,
+          "isSigner": false,
+          "address": "SysvarS1otHashes111111111111111111111111111"
+        },
+        {
+          "name": "entropyVar",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "entropyProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "3jSkUuYBoJzQPMEzTvkDFXCZUBksPamrVhrnHR9igu2X"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "bury",
+      "docs": [
+        "Burns ORE and distributes yield to stakers.",
+        "Treasury PDA seeds: [\"treasury\"]."
+      ],
+      "discriminator": [
+        24
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": false,
+          "isSigner": true
+        },
+        {
+          "name": "sender",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "mint",
+          "isMut": true,
+          "isSigner": false,
+          "address": "oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp"
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "treasuryOre",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "stakeTreasury",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "stakeTreasuryTokens",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "stakeVesting",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "tokenProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "oreProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+        },
+        {
+          "name": "oreStakeProgram",
+          "isMut": false,
+          "isSigner": false
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "wrap",
+      "docs": [
+        "Wraps SOL held by the treasury into WSOL for swapping.",
+        "Treasury PDA seeds: [\"treasury\"]."
+      ],
+      "discriminator": [
+        14
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": false,
+          "isSigner": true
+        },
+        {
+          "name": "config",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "treasury",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "treasurySol",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "newVar",
+      "docs": [
+        "Creates a new entropy var account through the entropy program."
+      ],
+      "discriminator": [
+        19
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "isMut": false,
+          "isSigner": true
+        },
+        {
+          "name": "board",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "config",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "provider",
+          "isMut": false,
+          "isSigner": false
+        },
+        {
+          "name": "var",
+          "isMut": true,
+          "isSigner": false
+        },
+        {
+          "name": "systemProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "entropyProgram",
+          "isMut": false,
+          "isSigner": false,
+          "address": "3jSkUuYBoJzQPMEzTvkDFXCZUBksPamrVhrnHR9igu2X"
+        }
+      ],
+      "args": [
+        {
+          "name": "id",
+          "type": "u64"
+        },
+        {
+          "name": "commit",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "samples",
+          "type": "u64"
+        }
+      ]
+    }
+  ]
+}

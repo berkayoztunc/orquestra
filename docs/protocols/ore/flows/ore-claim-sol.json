@@ -1,0 +1,102 @@
+{
+ "fdl": "1.0",
+ "meta": {
+  "slug": "ore-claim-sol",
+  "name": "ORE: Claim SOL Rewards",
+  "description": "Claims accrued SOL mining rewards from your ORE miner account. Board/miner are derived from your wallet alone.",
+  "intent": "claim",
+  "protocol": "ore",
+  "programs": [
+   "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+  ],
+  "networks": [
+   "mainnet-beta"
+  ]
+ },
+ "inputs": {
+  "wallet": {
+   "type": "pubkey",
+   "description": "Miner authority + fee payer"
+  }
+ },
+ "outputs": {
+  "transactions": {
+   "type": "transaction[]",
+   "description": "Composed unsigned v0 transaction(s) \u2014 access via tx.transactions."
+  }
+ },
+ "nodes": [
+  {
+   "id": "boardPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "board"
+    ]
+   }
+  },
+  {
+   "id": "minerPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "miner",
+     {
+      "kind": "pubkey",
+      "value": "$inputs.wallet"
+     }
+    ]
+   }
+  },
+  {
+   "id": "miner",
+   "type": "resolve.account_data@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "address": "$minerPda.address",
+    "accountType": "Miner"
+   }
+  },
+  {
+   "id": "minerExists",
+   "type": "logic.assert@1",
+   "in": {
+    "condition": "$miner.exists",
+    "message": "This wallet has no ORE miner account yet: deploy to a square first."
+   }
+  },
+  {
+   "id": "buildIx",
+   "type": "orquestra.build_instruction@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "instruction": "claimSol",
+    "accounts": {
+     "signer": "$inputs.wallet",
+     "board": "$boardPda.address",
+     "miner": "$minerPda.address",
+     "systemProgram": "11111111111111111111111111111111",
+     "oreProgram": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+    },
+    "args": {},
+    "feePayer": "$inputs.wallet"
+   },
+   "after": [
+    "minerExists"
+   ]
+  },
+  {
+   "id": "tx",
+   "type": "solana.compose_transaction@1",
+   "in": {
+    "feePayer": "$inputs.wallet",
+    "instructions": [
+     "$buildIx.instruction"
+    ],
+    "simulate": true
+   }
+  }
+ ]
+}

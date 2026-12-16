@@ -1,0 +1,146 @@
+{
+ "fdl": "1.0",
+ "meta": {
+  "slug": "ore-claim-ore",
+  "name": "ORE: Claim ORE Token Rewards",
+  "description": "Claims accrued ORE token mining rewards from your ORE miner account into your wallet's ORE token account (created automatically if missing). Board/miner/treasury and the treasury's token vault are derived on-chain.",
+  "intent": "claim",
+  "protocol": "ore",
+  "programs": [
+   "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+  ],
+  "networks": [
+   "mainnet-beta"
+  ]
+ },
+ "inputs": {
+  "wallet": {
+   "type": "pubkey",
+   "description": "Miner authority + fee payer + reward recipient"
+  },
+  "mint": {
+   "type": "pubkey",
+   "description": "ORE token mint",
+   "default": "oreoU2P8bN6jkk3jbaiVxYnG1dCXcYxwhwyK9jSybcp"
+  },
+  "bps": {
+   "type": "u64",
+   "description": "Share of claimable ORE to claim, in basis points (10000 = 100%).",
+   "default": "10000"
+  }
+ },
+ "outputs": {
+  "transactions": {
+   "type": "transaction[]",
+   "description": "Composed unsigned v0 transaction(s) \u2014 access via tx.transactions."
+  }
+ },
+ "nodes": [
+  {
+   "id": "boardPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "board"
+    ]
+   }
+  },
+  {
+   "id": "minerPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "miner",
+     {
+      "kind": "pubkey",
+      "value": "$inputs.wallet"
+     }
+    ]
+   }
+  },
+  {
+   "id": "treasuryPda",
+   "type": "resolve.pda@1",
+   "in": {
+    "program": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv",
+    "seeds": [
+     "treasury"
+    ]
+   }
+  },
+  {
+   "id": "miner",
+   "type": "resolve.account_data@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "address": "$minerPda.address",
+    "accountType": "Miner"
+   }
+  },
+  {
+   "id": "minerExists",
+   "type": "logic.assert@1",
+   "in": {
+    "condition": "$miner.exists",
+    "message": "This wallet has no ORE miner account yet: deploy to a square first."
+   }
+  },
+  {
+   "id": "recipientAta",
+   "type": "resolve.ata@1",
+   "in": {
+    "owner": "$inputs.wallet",
+    "mint": "$inputs.mint"
+   }
+  },
+  {
+   "id": "treasuryAta",
+   "type": "resolve.ata@1",
+   "in": {
+    "owner": "$treasuryPda.address",
+    "mint": "$inputs.mint"
+   }
+  },
+  {
+   "id": "buildIx",
+   "type": "orquestra.build_instruction@1",
+   "in": {
+    "projectId": "6alwvs9936laepljczqumb",
+    "instruction": "claimOre",
+    "accounts": {
+     "signer": "$inputs.wallet",
+     "board": "$boardPda.address",
+     "miner": "$minerPda.address",
+     "mint": "$inputs.mint",
+     "recipient": "$recipientAta.address",
+     "treasury": "$treasuryPda.address",
+     "treasuryTokens": "$treasuryAta.address",
+     "systemProgram": "11111111111111111111111111111111",
+     "tokenProgram": "$recipientAta.tokenProgram",
+     "associatedTokenProgram": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+     "oreProgram": "oreV3EG1i9BEgiAJ8b177Z2S2rMarzak4NMv1kULvWv"
+    },
+    "args": {
+     "bps": "$inputs.bps"
+    },
+    "feePayer": "$inputs.wallet"
+   },
+   "after": [
+    "minerExists"
+   ]
+  },
+  {
+   "id": "tx",
+   "type": "solana.compose_transaction@1",
+   "in": {
+    "feePayer": "$inputs.wallet",
+    "instructions": [
+     "$buildIx.instruction"
+    ],
+    "simulate": true
+   }
+  }
+ ]
+}

@@ -12,7 +12,8 @@
         "read_llms_txt",
         "list_instructions",
         "list_pda_accounts",
-        "get_ai_analysis"
+        "get_ai_analysis",
+        "inspect_entity"
       ],
       "must_never": [
         "Derive PDAs",

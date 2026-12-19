@@ -47,7 +47,7 @@ solana.compose_transaction@1  (composes everything into one or more unsigned v0 
 
 ## Using it
 
-As a client, over MCP — connect to `/flow/mcp`, learn the grammar, write a flow, test it, publish it.
+As a client, over MCP — connect to `/mcp` (the flow tools are part of the one Orquestra MCP; `/flow/mcp` remains as a legacy alias), learn the grammar, write a flow, test it, publish it.
 See the [client guide](flow-engine-client-guide.md).
 
 ## What it deliberately doesn't do (yet)

@@ -28,9 +28,11 @@ const MCP_TOOL_NAMES: Record<number, string> = {
   17: 'estimate_flow',
   18: 'get_squads_multisig',
   19: 'propose_to_squads',
+  20: 'inspect_entity',
 }
-// Main Orquestra MCP: ids 0-10 plus the Squads tools (18, 19), which were added after the flow ids.
-const MAIN_TOOL_IDS = [...Array.from({ length: 11 }, (_, i) => i), 18, 19]
+// Core tools: ids 0-10 plus Squads (18, 19) and inspect_entity (20), which were added after the flow ids.
+// All of them, flow tools included, are served by the one /mcp server.
+const MAIN_TOOL_IDS = [...Array.from({ length: 11 }, (_, i) => i), 18, 19, 20]
 const FLOW_TOOL_IDS = Array.from({ length: 7 }, (_, i) => i + 11)
 
 const COLORS = {

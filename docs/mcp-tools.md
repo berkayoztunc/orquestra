@@ -14,6 +14,12 @@ http://localhost:8787/mcp
 
 Only public projects are available through MCP. Private projects are not exposed.
 
+This one server carries every Orquestra tool (21): program discovery and transaction building,
+Squads proposals, `inspect_entity` (Solana Explorer), and the Flow Engine tools. The Flow Engine
+tools used to need a second connection to `/flow/mcp`. That endpoint still works (flow tools only,
+server name `orquestra-flows`) for existing configs, but it is no longer documented. Configure
+`/mcp` alone.
+
 ## Client Configuration
 
 Claude Code:
@@ -214,13 +220,13 @@ Inputs:
 
 - `multisig` - the multisig account
 - `member` - member wallet with Initiate permission; the only signer of the result
-- `transaction` + `encoding` (`base58` default, or `base64`) - an unsigned legacy/v0/v1 tx built with the vault as authority, e.g. from `build_instruction` (lookup tables are resolved and reused); **or** `instructions` - `{ programId, keys, data(base64) }[]`
+- `transaction` + optional `encoding` (`base58`/`base64`, detected when omitted) - an unsigned legacy/v0/v1 tx built with the vault as authority, e.g. from `build_instruction` (lookup tables are resolved and reused); **or** `instructions` - `{ programId, keys, data(base64) }[]`
 - `lookupTableAddresses` - optional ALTs to compress the inner message
 - `ephemeralSigners` - optional, detected by default
 - `txVersion` - `auto` (default: v0 when it fits 1232 bytes, else v1 up to 4096), `v0` or `v1`; `v0` keeps every member tx v0 (more of them when large)
 - `strategy` - `auto` (default: one tx when it fits, else the Squads transaction buffer), `single`, `buffer`
 - `strict` - fail instead of warn when the inner instructions fail as the vault
-- `vaultIndex` - default `0`
+- `vaultIndex` - detected when omitted: the vault (0-15) that signs the instructions, else the source tx fee payer, else `0`
 - `memo`, `autoApprove` (needs Vote), `draft`
 - `network` / `rpcUrl`
 
@@ -327,10 +333,36 @@ Returns:
 
 Use `accountType` to auto-apply discriminator filters. Use `dataSize` for exact layout size, raw `memcmp` for advanced byte offsets, and `fieldFilters` only for fixed-offset fields. Helius RPC URLs use `getProgramAccountsV2` automatically and can be paged with `paginationKey`. Dynamic account fields may require manual `dataSize` or raw offsets.
 
+### `inspect_entity`
+
+Solana Explorer's decoded view of an address or signature. Orquestra calls the official Solana
+Explorer MCP (`https://explorer.solana.com/mcp`, tool `inspect_entity`) and returns its payload
+unchanged (memoized for 30 s per isolate). Service: `packages/worker/src/services/solana-explorer.ts`.
+Internal code can call `inspectSolanaEntity(identifier, cluster)` directly.
+
+Inputs:
+
+- `identifier` - base58 address (32 bytes) or transaction signature (64 bytes)
+- `cluster` - `mainnet-beta` (default), `devnet`, `testnet`
+
+Returns `{ entity: { kind, ... }, errors }`. Programs include upgradeability, upgrade authority,
+verified-build status (repo, hash), security.txt, IDL source (PMP or Anchor) and whether the
+upgrade authority is a multisig. Token mints include supply, decimals, authorities and Token-2022
+extensions. Signatures return slot, fee, status, signers and instructions decoded through on-chain
+IDLs. Unknown accounts owned by a program with an on-chain IDL come back decoded.
+
+### Flow Engine tools
+
+`list_flows`, `get_flow_metadata`, `estimate_flow`, `get_flow_schema`, `validate_flow`,
+`simulate_flow`, `publish_flow`. See the [Flow Engine client guide](flow-engine-client-guide.md)
+for inputs and the authoring workflow.
+
 ## Recommended Agent Flow
 
+0. `list_flows`: if a published flow covers the task, `estimate_flow` it and skip to signing
+
 1. `search_programs`
-2. `read_llms_txt` or `get_ai_analysis`
+2. `read_llms_txt` or `get_ai_analysis` (and `inspect_entity` on the program ID to check verified build / upgrade authority)
 3. `list_instructions`
 4. `list_pda_accounts`
 5. `derive_pda`

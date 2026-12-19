@@ -1,12 +1,13 @@
 ---
 name: orquestra-mcp-tools
 description: |
-  Complete reference for all 8 Orquestra MCP tools — parameters, return shapes,
+  Reference for the Orquestra MCP tools (one server, 21 tools) — parameters, return shapes,
   and usage examples. Use when calling any Orquestra MCP tool directly, debugging
   tool responses, or understanding what inputs each tool requires.
   Triggers: "orquestra tool", "search_programs", "list_instructions", "build_instruction",
   "list_pda_accounts", "derive_pda", "read_llms_txt", "get_ai_analysis",
-  "simulate_instruction", "mcp tool params", "what does this tool return",
+  "simulate_instruction", "inspect_entity", "list_flows", "estimate_flow",
+  "propose_to_squads", "mcp tool params", "what does this tool return",
   "tool not working", "tool input schema", "orquestra api tool".
 ---
 
@@ -179,6 +180,30 @@ Fetch Orquestra's AI-generated analysis of a Solana program.
 - Usage statistics (if available)
 
 ---
+
+## 9. `inspect_entity`
+
+Solana Explorer's decoded view of an address or signature (proxied from the official
+Solana Explorer MCP).
+
+```json
+{ "identifier": "<base58 address or tx signature>", "cluster": "mainnet-beta" }
+```
+
+Returns `{ entity: { kind, ... }, errors }`. For a program: `upgradeable`,
+`upgrade_authority`, `verification.status` (verified build + repo), `security_metadata`,
+`idl.source`, `multisig`. Use it to vet a program before building against it.
+
+## More tools on the same server
+
+| Group | Tools | Notes |
+|-------|-------|-------|
+| Accounts | `fetch_pda_data`, `get_program_data`, `simulate_transaction` | decode PDAs, filtered getProgramAccounts, raw tx preflight |
+| Squads v4 | `get_squads_multisig`, `propose_to_squads` | build with the vault as authority, then propose; large proposals return several txs to send in order |
+| Flow Engine | `list_flows`, `get_flow_metadata`, `estimate_flow` | try `list_flows` first: a published flow turns inputs straight into unsigned tx(s) |
+| Flow authoring | `get_flow_schema`, `validate_flow`, `simulate_flow`, `publish_flow` | `publish_flow` needs an ingest key and goes live |
+
+`https://api.orquestra.dev/flow/mcp` is a legacy alias serving only the flow tools; use `/mcp`.
 
 ## Common Mistakes
 

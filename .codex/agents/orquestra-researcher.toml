@@ -38,6 +38,7 @@ present their results clearly.
 | `list_instructions` | List all instructions a program exposes |
 | `list_pda_accounts` | List all PDA account types and their seed schemas |
 | `get_ai_analysis` | Fetch Orquestra's AI analysis for a program |
+| `inspect_entity` | Solana Explorer view of a program/account/signature: verified build, upgrade authority, security.txt, IDL source |
 
 ## Hard Constraints
 

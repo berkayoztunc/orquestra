@@ -1,4 +1,4 @@
-Connect Orquestra to any MCP-capable assistant and let your agent inspect Solana IDLs, derive PDAs, fetch live on-chain account data, and build unsigned transactions directly from prompts.
+Connect Orquestra to any MCP-capable assistant and let your agent inspect Solana IDLs, derive PDAs, fetch live on-chain account data, build unsigned transactions, propose to Squads multisigs, and find, run or author Flow Engine flows, all through **one MCP server**.
 
 ## Workflow
 
@@ -6,6 +6,8 @@ Connect Orquestra to any MCP-capable assistant and let your agent inspect Solana
 2. **Inspect and prepare** — call `list_instructions`, `list_pda_accounts`, and `derive_pda` to gather exact call inputs.
 3. **Build transactions** — use `build_instruction` to get a base58 unsigned transaction your app or wallet can sign.
 4. **Query program data** — call `get_program_data` to search program-owned accounts with `accountType`, `dataSize`, `memcmp`, and fixed IDL field filters.
+5. **Use a ready-made flow** — `list_flows` then `estimate_flow` turns a few inputs into an unsigned transaction, no IDL work needed. See [Flow Engine](/docs/flow-engine).
+6. **Check before you trust** — `inspect_entity` shows Solana Explorer's view of any address or signature: verified build, upgrade authority, security.txt, decoded transactions.
 
 ## Endpoint
 
@@ -101,7 +103,7 @@ Use any Grok model that supports tool calling; model names change, so check the 
 
 ## Tools
 
-These tools are read-oriented plus transaction building, live account fetching, and simulation. Signing and broadcasting stay on your client side.
+These tools are read-oriented plus transaction building, live account fetching, and simulation. Signing and broadcasting stay on your client side. One endpoint serves all 21 tools.
 
 | Tool | Description |
 | --- | --- |
@@ -118,6 +120,21 @@ These tools are read-oriented plus transaction building, live account fetching, 
 | `simulate_transaction` | Preflight a full transaction against the RPC without signing, for cases involving multiple instructions. |
 | `get_squads_multisig` | Read a Squads v4 multisig: members and permissions, threshold, time lock, next transaction index, vault address and balance. |
 | `propose_to_squads` | Wrap a built transaction (vault as authority) into a Squads v4 proposal; returns the unsigned base58/base64 transaction(s) for a member to sign: one, or several in order for a large proposal (Squads transaction buffer). See [Squads Proposals](/docs/squads). |
+| `inspect_entity` | Solana Explorer's decoded view of any address or transaction signature, served by the official Solana Explorer MCP: token mints and accounts, program upgradeability, verified-build status, security.txt, IDL source, upgrade-authority multisig, and IDL-decoded transactions. |
+
+### Flow Engine tools
+
+| Tool | Description |
+| --- | --- |
+| `list_flows` | Search published flows by text, intent or protocol. Returns each flow's inputs and outputs. |
+| `get_flow_metadata` | Full contract of one published flow by slug. |
+| `estimate_flow` | Run a published flow: resolve accounts, build, compose and simulate. Returns the unsigned transaction(s). |
+| `get_flow_schema` | FDL grammar and node catalog, for writing a new flow. |
+| `validate_flow` | Static check of a draft flow (no RPC). |
+| `simulate_flow` | Run a draft flow against real RPC. Nothing is published. |
+| `publish_flow` | Publish a simulated flow (needs an ingest key). |
+
+These used to live on a separate server at `/flow/mcp`. That endpoint still works for existing configs, but `/mcp` now carries everything, so one connection is enough.
 
 ## Manual-IDL programs (secure)
 

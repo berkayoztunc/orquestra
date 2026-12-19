@@ -24,7 +24,7 @@ Machine-readable companion: see [agents/SKILLS.policy.json](./SKILLS.policy.json
 
 **MCP**: Orquestra only
 **Allowed tools**: `search_programs`, `read_llms_txt`, `list_instructions`,
-`list_pda_accounts`, `get_ai_analysis`
+`list_pda_accounts`, `get_ai_analysis`, `inspect_entity`
 
 ### Responsibilities
 - Search for Solana programs by name or keyword

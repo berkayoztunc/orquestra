@@ -67,7 +67,7 @@ Publishing is **content-addressed and idempotent**: re-publishing byte-identical
 a new version under the same flow and moves the `@stable` pointer to it — the old version stays in
 `flow_versions`, just no longer served.
 
-The MCP tool `publish_flow` (on `/flow/mcp`) does exactly the same thing with `ingestKey` as a tool
+The MCP tool `publish_flow` (on `/mcp`, also still on the legacy `/flow/mcp`) does exactly the same thing with `ingestKey` as a tool
 argument instead of a header — useful when the flow was authored by an MCP-connected client. See the
 [client guide](flow-engine-client-guide.md).
 

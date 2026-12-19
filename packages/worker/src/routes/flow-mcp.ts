@@ -1,14 +1,12 @@
 /**
  * Orquestra Flow Engine (OFE) MCP Server
  *
- * Separate MCP server from the main Orquestra MCP (`routes/mcp.ts`, mounted at
- * `/mcp`) — this one is mounted at `/flow/mcp` and exposes the full flow
- * lifecycle: find a published flow, inspect it, run it, or author/test/publish
- * a new one. Split out so a client connecting specifically to work with flows
- * gets a small, focused tool list instead of the full 10-tool program-
- * discovery surface. For program/IDL discovery (search_programs, list_instructions,
- * read_llms_txt, etc.) a client still connects to the main `/mcp` server
- * — the two are meant to be used together, just as separate connections.
+ * The flow tools are registered on the unified Orquestra MCP (`/mcp`, see
+ * routes/mcp.ts) through `registerFlowTools`. This file also still serves them
+ * alone at `/flow/mcp` (server name `orquestra-flows`) so existing client
+ * configs keep working — it is no longer the documented endpoint. They cover
+ * the full flow lifecycle: find a published flow, inspect it, run it, or
+ * author/test/publish a new one.
  *
  * No flow GENERATION happens on the server — authoring tools only document the
  * FDL grammar + node catalog, validate, simulate, and publish what the client
@@ -121,7 +119,7 @@ function systemErrorContent(toolName: string, err: unknown) {
   }
 }
 
-type Bindings = {
+type FlowMcpBindings = {
   DB: any
   IDLS: any
   CACHE: any
@@ -201,8 +199,11 @@ const publishFlowSchema = {
 
 // ── MCP server factory ──────────────────────────────────────────────────────
 
-function createFlowServer(env: Bindings, ctx: ExecutionContext): McpServer {
-  const server = new McpServer({ name: 'orquestra-flows', version: '1.0.0' })
+/**
+ * Registers the 7 Flow Engine tools on `server`. Used by the legacy flows-only
+ * server below (/flow/mcp) and by the unified Orquestra MCP (/mcp).
+ */
+export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: ExecutionContext): void {
 
   server.tool(
     'list_flows',
@@ -451,6 +452,11 @@ function createFlowServer(env: Bindings, ctx: ExecutionContext): McpServer {
     },
   )
 
+}
+
+function createFlowServer(env: FlowMcpBindings, ctx: ExecutionContext): McpServer {
+  const server = new McpServer({ name: 'orquestra-flows', version: '1.0.0' })
+  registerFlowTools(server, env, ctx)
   return server
 }
 
@@ -458,7 +464,7 @@ function createFlowServer(env: Bindings, ctx: ExecutionContext): McpServer {
 
 export async function handleFlowMcpRequest(
   request: Request,
-  env: Bindings,
+  env: FlowMcpBindings,
   ctx: ExecutionContext,
 ): Promise<Response> {
   const server = createFlowServer(env, ctx)

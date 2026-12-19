@@ -16,10 +16,17 @@
  *   8. simulate_instruction   — preflight an instruction against the RPC, no signing required
  *   9. get_program_data       — query program-owned accounts with dataSize/memcmp filters
  *  10. simulate_transaction   — simulate a raw base64/base58 wire transaction (no IDL required)
+ *  11. fetch_pda_data         — fetch and decode a PDA's on-chain data
+ *  12. get_squads_multisig    — read a Squads v4 multisig (members, threshold, vault)
+ *  13. propose_to_squads      — wrap a transaction into a Squads v4 proposal
+ *  14. inspect_entity         — Solana Explorer's decoded view of any address or signature
  *
- * Flow Engine authoring tools (get_flow_schema, validate_flow, simulate_flow,
- * publish_flow) live on a SEPARATE MCP server — see routes/flow-mcp.ts, mounted
- * at /flow/mcp — not this one.
+ * Flow Engine (registered from routes/flow-mcp.ts via registerFlowTools):
+ *   list_flows, get_flow_metadata, estimate_flow, get_flow_schema, validate_flow,
+ *   simulate_flow, publish_flow
+ *
+ * This is the one documented Orquestra MCP. /flow/mcp still serves the flow
+ * tools alone for clients configured before the merge.
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -51,6 +58,8 @@ import { incrementEvent, EVENT_TYPE, MCP_TOOL } from '../services/analytics'
 import { fetchIDL } from '../services/idl-fetch'
 import { PROGRAM_ACCOUNTS_SELECTOR_ERROR, hasProgramAccountsSelector } from '../services/validation'
 import { validateTxOptions, describeWireFormat, isTxV1Disabled } from '../services/tx-v1'
+import { inspectSolanaEntity } from '../services/solana-explorer'
+import { registerFlowTools } from './flow-mcp'
 import { provenanceBanner, latestIdlSource, NOT_MANUAL_IDL_SQL, parseSecure, SECURE_FALSE_HINT } from '../services/idl-provenance'
 
 // ── Env type (re-declared per project convention) ────────────────────────────
@@ -67,6 +76,10 @@ type Bindings = {
   BLOCKHASH_CACHE_DISABLED?: string
   /** '1' makes txVersion "v1" an error (kill switch, see services/tx-v1.ts). */
   TX_V1_DISABLED?: string
+  /** Used by publish_flow (flow tools). */
+  INGEST_API_KEY?: string
+  SOLANA_FALLBACK_RPC_URLS?: string
+  SOLANA_MAINNET_FALLBACK_RPC_URLS?: string
 }
 
 // ── Helper: fetch IDL from KV with D1 fallback ───────────────────────────────
@@ -354,12 +367,12 @@ const proposeToSquadsSchema = {
       'An unsigned transaction whose instructions the VAULT should execute — e.g. the output of build_instruction called with ' +
       'the vault address as authority/owner and feePayer. Legacy, v0 (lookup tables are resolved and reused) or v1. Either this or `instructions`.',
     ),
-  encoding: z.enum(['base64', 'base58']).optional().describe('Encoding of `transaction`. Default base58 (build_instruction\'s default).'),
+  encoding: z.enum(['base64', 'base58']).optional().describe('Encoding of `transaction`. Detected when omitted.'),
   instructions: z
     .array(flowInstructionSchema)
     .optional()
     .describe('Alternative to `transaction`: inner instructions as { programId, keys, data(base64) }. Signer keys must be the vault.'),
-  vaultIndex: z.number().int().min(0).max(255).optional().describe('Vault index. Default 0.'),
+  vaultIndex: z.number().int().min(0).max(255).optional().describe('Vault index. Detected when omitted: the vault (0-15) that signs the instructions or pays the source transaction, else 0.'),
   memo: z.string().max(200).optional().describe('Memo stored with the vault transaction (shown in Squads).'),
   autoApprove: z.boolean().optional().describe('Also cast the member\'s approval vote in the same transaction (needs Vote permission). Default false.'),
   draft: z.boolean().optional().describe('Create the proposal as Draft. Default false.'),
@@ -1468,11 +1481,11 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         if (txVersion === 'v1' && txV1Disabled) {
           return { isError: true, content: [{ type: 'text', text: 'Error: Transaction v1 is disabled on this server — use txVersion "auto" or "v0".' }] }
         }
-        const decoded = transaction ? await decodeUnsignedTransaction(transaction, encoding ?? 'base58', resolvedRpc) : undefined
+        const decoded = transaction ? await decodeUnsignedTransaction(transaction, encoding ?? 'auto', resolvedRpc) : undefined
         const inner = decoded ? decoded.instructions : instructions!
 
         const proposal = await proposeToSquads({
-          multisig, creator: member, instructions: inner, vaultIndex, memo, autoApprove, draft, ephemeralSigners, txV1Disabled,
+          multisig, creator: member, instructions: inner, vaultIndex, vaultHint: decoded?.feePayer, memo, autoApprove, draft, ephemeralSigners, txV1Disabled,
           lookupTableAddresses: [...(lookupTableAddresses ?? []), ...(decoded?.lookupTableAddresses ?? [])],
           // txVersion caps the packet size: "v0" keeps every member transaction v0 (more of them when large).
           maxTxVersion: txVersion === 'v0' ? 'v0' : 'v1',
@@ -1540,6 +1553,37 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
       }
     },
   )
+
+  server.tool(
+    'inspect_entity',
+    'Solana Explorer\'s decoded view of any Solana address or transaction signature (served by the official ' +
+    'Solana Explorer MCP, explorer.solana.com/mcp). Accounts: token mints/accounts (Token-2022 extensions), stake, ' +
+    'vote, nonce, lookup tables, cNFTs, and IDL-decoded program accounts. Programs: upgradeability and upgrade ' +
+    'authority, VERIFIED-BUILD status (repo + hash), security.txt, IDL source, and whether the upgrade authority ' +
+    'is a multisig — use it to vet a program before building against it. Signatures: slot, fee, status/error, ' +
+    'signers, and instructions decoded via on-chain IDLs. Read-only.',
+    {
+      identifier: z.string().min(1).max(128).describe('Base58 account address (32 bytes) or transaction signature (64 bytes).'),
+      cluster: z.enum(['mainnet-beta', 'devnet', 'testnet']).optional().describe('Default mainnet-beta.'),
+    },
+    async ({ identifier, cluster }) => {
+      try {
+        incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.inspect_entity })
+        const result = await inspectSolanaEntity(identifier, cluster ?? 'mainnet-beta')
+        return {
+          content: [{
+            type: 'text',
+            text: `Source: Solana Explorer (${cluster ?? 'mainnet-beta'})\n\n` + JSON.stringify(result, null, 2),
+          }],
+        }
+      } catch (err: any) {
+        return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
+      }
+    },
+  )
+
+  // ── Flow Engine: find/run published flows, author/test/publish new ones ──────
+  registerFlowTools(server, env, ctx)
 
   return server
 }

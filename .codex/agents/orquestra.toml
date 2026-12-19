@@ -53,6 +53,13 @@ run them in the correct order using the Task tool, and present a unified result.
 ## Decision Logic
 
 ```
+Is there a published flow for this task? (list_flows on the Orquestra MCP)
+  YES → estimate_flow with the user's inputs → unsigned tx(s) → simulator/signer checks
+  NO  → continue
+
+Should a Squads v4 multisig vault do this? → build with the vault as authority, then
+  propose_to_squads; the member signs the returned tx(s) in order
+
 Has the user identified the program AND instruction?
   NO  → invoke orquestra-researcher first
   YES → skip to next check

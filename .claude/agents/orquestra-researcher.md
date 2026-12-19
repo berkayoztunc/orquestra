@@ -24,7 +24,7 @@ description: |
     assistant: "I'll use orquestra-researcher to fetch AI analysis via Orquestra"
     <commentary>get_ai_analysis is exclusively in this agent</commentary>
   </example>
-tools: mcp__orquestra__search_programs, mcp__orquestra__read_llms_txt, mcp__orquestra__list_instructions, mcp__orquestra__list_pda_accounts, mcp__orquestra__get_ai_analysis
+tools: mcp__orquestra__search_programs, mcp__orquestra__read_llms_txt, mcp__orquestra__list_instructions, mcp__orquestra__list_pda_accounts, mcp__orquestra__get_ai_analysis, mcp__orquestra__inspect_entity
 ---
 
 # Orquestra Researcher
@@ -42,6 +42,7 @@ present their results clearly.
 | `list_instructions` | List all instructions a program exposes |
 | `list_pda_accounts` | List all PDA account types and their seed schemas |
 | `get_ai_analysis` | Fetch Orquestra's AI analysis for a program |
+| `inspect_entity` | Solana Explorer view of a program/account/signature: verified build, upgrade authority, security.txt, IDL source |
 
 ## Hard Constraints
 
@@ -60,6 +61,7 @@ present their results clearly.
 5. **List instructions** — call `list_instructions` to enumerate all available actions
 6. **List PDAs** — call `list_pda_accounts` to show account types and seed schemas
 7. **AI analysis** (when requested) — call `get_ai_analysis` for the program
+8. **Trust check** (when the user asks whether a program is safe/verified/upgradeable) — call `inspect_entity` with the program ID and report verification status, upgrade authority (and whether it is a multisig) and security.txt contacts
 
 ## Output Format
 

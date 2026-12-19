@@ -15,22 +15,21 @@ transaction plus a risk report — signing is entirely the caller's responsibili
 
 ## Connect
 
-The Flow Engine has its own MCP server, separate from the main Orquestra MCP server — connect to both,
-each covers a different half of the job:
+The Flow Engine tools are part of the Orquestra MCP server. One connection gives you program discovery, transaction building, Squads proposals and the full flow lifecycle (find, run, author, test, publish):
 
 ```text
-https://api.orquestra.dev/mcp        — program/IDL discovery (search_programs, list_instructions, ...)
-https://api.orquestra.dev/flow/mcp   — everything flow-related: find, run, author, test, publish
+https://api.orquestra.dev/mcp
 ```
 
 ```json
 {
   "mcpServers": {
-    "orquestra": { "type": "http", "url": "https://api.orquestra.dev/mcp" },
-    "orquestra-flows": { "type": "http", "url": "https://api.orquestra.dev/flow/mcp" }
+    "orquestra": { "type": "http", "url": "https://api.orquestra.dev/mcp" }
   }
 }
 ```
+
+> Connected to `https://api.orquestra.dev/flow/mcp` before? That endpoint still works and serves the seven flow tools alone, but `/mcp` is the one to use. If you configure both, every flow tool shows up twice.
 
 ## Find and run an existing flow
 

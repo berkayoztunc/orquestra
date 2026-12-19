@@ -12,7 +12,7 @@ and enumerate instructions and account types.
 ## Constraints
 
 - ONLY use Orquestra MCP tools: `search_programs`, `read_llms_txt`, `list_instructions`,
-  `list_pda_accounts`, `get_ai_analysis`
+  `list_pda_accounts`, `get_ai_analysis`, `inspect_entity` (Solana Explorer: verified build, upgrade authority)
 - DO NOT derive PDAs, build transactions, or sign anything
 - DO NOT invent program IDs, instruction names, or account fields
 - If multiple programs match, present options and ask the user to choose

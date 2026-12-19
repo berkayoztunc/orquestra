@@ -15,9 +15,9 @@ import { HeroDecor } from '@/ui/HeroDecor'
 
 const proofStats = [
   { value: '30s', label: 'IDL to hosted API' },
-  // 13 tools in the main Orquestra MCP server (incl. the 2 Squads tools) + 7 in the
-  // Flow Engine MCP server (services/analytics.ts's MCP_TOOL enum, ids 0-19) = 20 total.
-  { value: '20', label: 'MCP tools for agents' },
+  // All on the one /mcp server: 14 core tools (incl. Squads + inspect_entity) + 7 Flow Engine
+  // tools (services/analytics.ts's MCP_TOOL enum, ids 0-20) = 21 total.
+  { value: '21', label: 'MCP tools, one server' },
   { value: '0', label: 'client SDKs required' },
 ]
 

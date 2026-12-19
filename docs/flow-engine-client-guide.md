@@ -9,24 +9,14 @@ For what a flow actually is, see [the overview](flow-engine.md).
 
 ## Connect
 
-The Flow Engine has its own MCP server, **separate from the main Orquestra MCP** — connect to both, you
-need each for a different half of the job:
+The flow tools are part of the **single Orquestra MCP server**. One connection covers program/IDL
+discovery, transaction building, Squads proposals and the whole flow lifecycle:
 
 ```text
-https://api.orquestra.dev/mcp        ← program/IDL discovery (search_programs, list_instructions, ...)
-https://api.orquestra.dev/flow/mcp   ← everything flow-related: find, run, author, test, publish
+https://api.orquestra.dev/mcp        (local: http://localhost:8787/mcp)
 ```
 
-Local development:
-
-```text
-http://localhost:8787/mcp
-http://localhost:8787/flow/mcp
-```
-
-Claude Code / Claude Desktop / Cursor — add both as separate MCP servers (see
-[MCP Tools](mcp-tools.md) for the exact client config JSON per client; the shape is identical, just a
-different `url`):
+Claude Code / Claude Desktop / Cursor (see [MCP Tools](mcp-tools.md) for per-client config):
 
 ```json
 {
@@ -34,14 +24,14 @@ different `url`):
     "orquestra": {
       "type": "http",
       "url": "https://api.orquestra.dev/mcp"
-    },
-    "orquestra-flows": {
-      "type": "http",
-      "url": "https://api.orquestra.dev/flow/mcp"
     }
   }
 }
 ```
+
+Legacy: `https://api.orquestra.dev/flow/mcp` (server name `orquestra-flows`) still serves the same
+seven flow tools on their own, for clients configured before the merge. It is no longer documented
+as an entry point. Don't configure both, or every flow tool appears twice.
 
 ## The fast path: find and run an existing flow
 
@@ -49,10 +39,10 @@ Always try this before authoring anything — if a flow already covers what you 
 to a transaction:
 
 ```text
-1. list_flows        (flow /mcp)  — search by free-text query, intent, or protocol
-2. get_flow_metadata  (flow /mcp)  — (often not needed — list_flows already returns full inputs/outputs)
-3. estimate_flow      (flow /mcp)  — run it: resolve + build + compose + simulate, returns the
-                                     unsigned transaction(s), ready to hand to a wallet/signer
+1. list_flows         — search by free-text query, intent, or protocol
+2. get_flow_metadata  — (often not needed — list_flows already returns full inputs/outputs)
+3. estimate_flow      — run it: resolve + build + compose + simulate, returns the
+                        unsigned transaction(s), ready to hand to a wallet/signer
 ```
 
 `list_flows` with no arguments lists everything published. An empty result means nothing existing
@@ -61,19 +51,20 @@ covers your case — fall back to the authoring workflow below.
 ## The authoring path: no existing flow covers what you need
 
 ```text
-1. search_programs / list_instructions / read_llms_txt   (main /mcp)  — learn the target program
-2. get_flow_schema                                    (flow /mcp)  — learn the FDL grammar + nodes
-3. write the FDL yourself                                          — no tool call, just author it
-4. validate_flow                                       (flow /mcp)  — static check, fast, free
-5. simulate_flow                                       (flow /mcp)  — real run, real RPC, nothing published
-6. publish_flow                                        (flow /mcp)  — requires your ingest key
-7. estimate_flow                                       (flow /mcp)  — now runnable the fast-path way too
+1. search_programs / list_instructions / read_llms_txt  — learn the target program
+   (inspect_entity: verified build, upgrade authority, IDL source, via Solana Explorer)
+2. get_flow_schema           — learn the FDL grammar + nodes
+3. write the FDL yourself    — no tool call, just author it
+4. validate_flow             — static check, fast, free
+5. simulate_flow             — real run, real RPC, nothing published
+6. publish_flow              — requires your ingest key
+7. estimate_flow             — now runnable the fast-path way too
 ```
 
 Steps 4 and 5 are meant to be iterated — write, validate, fix, simulate, fix, repeat — before ever
 calling `publish_flow`.
 
-## Tool reference (`/flow/mcp`)
+## Flow tool reference (`/mcp`)
 
 ### `list_flows`
 

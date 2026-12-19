@@ -52,6 +52,7 @@ Techniques that are live today:
 - \`resolve.ata@1\` accepts PDA-owned (off-curve) owners, so vault/treasury/fee-recipient ATAs need no input.
 - Numeric seed kinds let you DERIVE a "new record" PDA from values you already require, instead of asking the caller for the finished address.
 - \`solana.system_transfer@1\` + \`solana.sync_native@1\` let a flow wrap SOL internally with no new inputs.
+- \`squads.propose@1\` turns any instruction set into a Squads multisig proposal: build the inner instructions with the vault PDA (resolve.pda@1, seeds multisig/<multisig>/vault/u8 index under SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf) as authority, then compose its \`instructions\` output with feePayer = the member and txVersion = its \`recommendedTxVersion\` (big proposals switch to Transaction v1 automatically).
 - \`resolve.accounts_by_filter@1\` supports nested dot-path \`fieldFilters\` (e.g. "data.planId").
 
 Do NOT over-minimize. Leave these as inputs:

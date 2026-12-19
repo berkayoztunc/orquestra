@@ -1,0 +1,58 @@
+{
+  "fdl": "1.0",
+  "meta": {
+    "slug": "squads-sol-transfer",
+    "name": "Squads: Propose SOL Transfer from Vault",
+    "description": "Creates a Squads v4 multisig proposal that sends SOL from the multisig's vault. A member signs the returned transaction; the vault only pays out after the multisig threshold approves and the proposal is executed in Squads.",
+    "intent": "propose",
+    "protocol": "squads",
+    "programs": ["SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf"],
+    "networks": ["mainnet-beta", "devnet"]
+  },
+  "inputs": {
+    "multisig": { "type": "pubkey", "description": "Squads v4 multisig account (not the vault)" },
+    "member": { "type": "pubkey", "description": "Member wallet with Initiate permission — signs and pays rent/fees" },
+    "recipient": { "type": "pubkey", "description": "Where the vault sends the SOL" },
+    "lamports": { "type": "u64", "description": "Amount in lamports (1 SOL = 1000000000)" },
+    "memo": { "type": "string", "description": "Shown in Squads next to the proposal", "default": "Proposed via Orquestra" },
+    "autoApprove": { "type": "bool", "description": "Also cast the member's approval vote", "default": false }
+  },
+  "outputs": {
+    "transactions": {
+      "type": "transaction[]",
+      "description": "One unsigned v0 transaction for the member to sign — tx.transactions[0].unsignedTransactionBase58 (or .unsignedTransaction for base64)."
+    },
+    "proposal": { "type": "json", "description": "Vault, proposal PDA, transaction index, threshold, inner preflight result, warnings." }
+  },
+  "nodes": [
+    {
+      "id": "vault",
+      "type": "resolve.pda@1",
+      "in": {
+        "program": "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf",
+        "seeds": ["multisig", { "kind": "pubkey", "value": "$inputs.multisig" }, "vault", { "kind": "u8", "value": "0" }]
+      }
+    },
+    {
+      "id": "transfer",
+      "type": "solana.system_transfer@1",
+      "in": { "from": "$vault.address", "to": "$inputs.recipient", "lamports": "$inputs.lamports" }
+    },
+    {
+      "id": "proposal",
+      "type": "squads.propose@1",
+      "in": {
+        "multisig": "$inputs.multisig",
+        "creator": "$inputs.member",
+        "instructions": ["$transfer.instruction"],
+        "memo": "$inputs.memo",
+        "autoApprove": "$inputs.autoApprove"
+      }
+    },
+    {
+      "id": "tx",
+      "type": "solana.compose_transaction@1",
+      "in": { "feePayer": "$inputs.member", "instructions": "$proposal.instructions", "txVersion": "$proposal.recommendedTxVersion", "encoding": "base58" }
+    }
+  ]
+}

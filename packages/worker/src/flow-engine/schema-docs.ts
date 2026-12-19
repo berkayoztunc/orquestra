@@ -181,9 +181,10 @@ export const NODE_CATALOG: NodeCatalogEntry[] = [
       'default v0 — Transaction v1 = 4096-byte packets, max 64 inline accounts, NO lookup tables ' +
       '(lookupTableAddresses are ignored), resource limits measured automatically), txConfig?: ' +
       '{ priorityFeeLamports?, computeUnitLimit?, loadedAccountsDataSizeLimit?, heapSize? } (v1 only; ' +
-      'rejected for any other txVersion) }',
+      'rejected for any other txVersion), encoding?: \'base64\' | \'base58\' (OPTIONAL — \'base58\' adds ' +
+      'unsignedTransactionBase58 next to the always-base64 unsignedTransaction) }',
     output:
-      '{ transactions: { unsignedTransaction: string (base64 wire tx), wireFormat: \'legacy\'|\'v0\'|\'v1\', instructionCount: number, ' +
+      '{ transactions: { unsignedTransaction: string (base64 wire tx), unsignedTransactionBase58?: string, wireFormat: \'legacy\'|\'v0\'|\'v1\', instructionCount: number, ' +
       'simulation?: { success, computeUnits, logs, err } }[], risk: { level, reasons: string[] } }',
     example: {
       feePayer: '$inputs.wallet',
@@ -212,6 +213,39 @@ export const NODE_CATALOG: NodeCatalogEntry[] = [
     input: '{ account: pubkey, tokenProgram?: pubkey (defaults to the legacy SPL Token program) }',
     output: '{ instruction: FlowInstruction }',
     example: { account: '$userQuoteAta.address' },
+  },
+  {
+    key: 'squads.propose@1',
+    summary:
+      'Wraps instructions into a Squads v4 multisig PROPOSAL instead of executing them directly. The inner ' +
+      'instructions must be built with the multisig VAULT PDA as their signer/authority/payer — derive it with ' +
+      'resolve.pda@1 (program SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf, seeds ["multisig", {kind:"pubkey", ' +
+      'value: multisig}, "vault", {kind:"u8", value:"0"}]). Reads the multisig account (checks the creator is a ' +
+      'member with Initiate permission, picks the next transaction index) and by default simulates the inner ' +
+      'instructions as the vault. Output `instructions` = [vault_transaction_create, proposal_create, ' +
+      '(proposal_approve if autoApprove)] — pass them to solana.compose_transaction@1 with feePayer = creator ' +
+      'AND txVersion = $<id>.recommendedTxVersion (v0 up to 1232 bytes, else Transaction v1 up to 4096), so ' +
+      'large proposals fit automatically. The creator (a multisig member) signs; nothing moves until the multisig ' +
+      'threshold approves and the proposal is executed in Squads. RPC read. Inner signers may be the vault or the ' +
+      'proposal\'s Squads ephemeral signers (auto-detected); lookupTableAddresses compress the inner message.',
+    input:
+      '{ multisig: pubkey (the multisig account, NOT the vault), creator: pubkey (member wallet; signs + pays ' +
+      'rent), instructions: FlowInstruction[] (bare $refs, `?` allowed), vaultIndex?: u8 (default 0), memo?: ' +
+      'string, autoApprove?: boolean (default false; creator also casts its approval, needs Vote permission), ' +
+      'draft?: boolean (default false), simulateInner?: boolean (default true), lookupTableAddresses?: pubkey[] ' +
+      '(existing ALTs to compress the inner message), ephemeralSigners?: u8 (default: detected) }',
+    output:
+      '{ instructions: FlowInstruction[], multisig, vault, vaultIndex, transactionIndex: string, transactionPda, ' +
+      'proposalPda, ephemeralSigners: pubkey[], lookupTableAddresses: pubkey[], threshold, timeLock, memberCount, ' +
+      'creatorPermissions: { initiate, vote, execute }, innerInstructionCount, innerMessageBytes, memberTransactionBytes, ' +
+      'recommendedTxVersion: \'v0\' | \'v1\', innerSimulation?: { success, err, logs, computeUnits }, warnings: string[] }',
+    example: {
+      multisig: '$inputs.multisig',
+      creator: '$inputs.member',
+      instructions: ['$transfer.instruction'],
+      memo: '$inputs.memo',
+      autoApprove: '$inputs.autoApprove',
+    },
   },
   {
     key: 'logic.assert@1',

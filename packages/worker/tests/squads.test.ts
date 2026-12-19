@@ -1,0 +1,375 @@
+import { describe, test, expect, afterEach } from 'bun:test'
+import { AddressLookupTableAccount, PublicKey, SystemProgram, Transaction } from '@solana/web3.js'
+import bs58 from 'bs58'
+import {
+  SQUADS_V4_PROGRAM_ID,
+  buildProposalApproveIx,
+  buildProposalCreateIx,
+  buildVaultTransactionCreateIx,
+  decodeSquadsMultisig,
+  encodeSquadsTransactionMessage,
+  getSquadsProposalPda,
+  getSquadsTransactionPda,
+  getSquadsVaultPda,
+  getSquadsEphemeralSignerPda,
+  decodeUnsignedTransaction,
+  proposeToSquads,
+} from '../src/services/squads'
+import { buildUnsignedV1Transaction } from '../src/services/tx-v1'
+import { compile } from '../src/flow-engine/compiler'
+import { run } from '../src/flow-engine/interpreter'
+import type { FlowDocument } from '../src/flow-engine/fdl-schema'
+import type { FlowInstruction, NodeContext } from '../src/flow-engine/types'
+import '../src/flow-engine'
+
+// Reference vectors generated with the official @sqds/multisig 2.1.4 SDK
+// (instructions.vaultTransactionCreate / proposalCreate / proposalApprove) for
+// multisig 7Yv1…, creator 9xQe…, transaction index 7, vault index 0,
+// inner = [SystemProgram.transfer(vault → 4Nd1…, 1234567), Memo("hello squads")], memo "pay vendor".
+const MULTISIG = '7Yv1o4qkQ6Jx9jZo1oHcbqGkqrR4RQK8YjPj2KqVXr7Q'
+const CREATOR = '9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin'
+const RECIPIENT = '4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T'
+const SDK = {
+  vault: '4SuHoYTDssaHm2wyw9dfJC2gCyFbw5eviEZ3F9qzCt1y',
+  transactionPda: '916fqj3Gzg1Q37qBhBHRjeGPqYFPHoBESirCCDpT1HKA',
+  proposalPda: 'Af4bgoV9EEqSTUFrRc5d9AD2JkFA7iY7d4yJyX54um4',
+  vaultTransactionCreateData:
+    'MPpOqNDi2tMAAKkAAAABAQEEMzW0hQ+cwZenQbK1d7Mt30Zi+osUXj57TmwKw/CoJ6wyHPpa3RheiJOl/YgBPsTX4SLe1GNUyt/1DZVjledbYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABUpTWpkpIQZNJOhxYNo4fHw1td28kruB5B+oQEEFRI0CAgIAAQwAAgAAAIfWEgAAAAAAAwEADABoZWxsbyBzcXVhZHMAAQoAAABwYXkgdmVuZG9y',
+  proposalCreateData: '3DxJ4B5sT58HAAAAAAAAAAA=',
+  proposalApproveData: 'kCWkiLzYKvgA',
+}
+const INNER: FlowInstruction[] = [
+  {
+    programId: '11111111111111111111111111111111',
+    keys: [
+      { pubkey: SDK.vault, isSigner: true, isWritable: true },
+      { pubkey: RECIPIENT, isSigner: false, isWritable: true },
+    ],
+    data: 'AgAAAIfWEgAAAAAA',
+  },
+  {
+    programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
+    keys: [{ pubkey: SDK.vault, isSigner: true, isWritable: false }],
+    data: 'aGVsbG8gc3F1YWRz',
+  },
+]
+const RPC = 'https://api.mainnet-beta.solana.com'
+
+/** Build a Squads v4 Multisig account buffer (Anchor layout). */
+function multisigAccountData(opts: { threshold: number; timeLock?: number; transactionIndex: bigint; members: [string, number][] }): Buffer {
+  const parts: Buffer[] = [Buffer.from([224, 116, 121, 186, 68, 161, 79, 236])]
+  parts.push(new PublicKey(RECIPIENT).toBuffer()) // create_key (any)
+  parts.push(new PublicKey('11111111111111111111111111111111').toBuffer()) // config_authority = default (autonomous)
+  const nums = Buffer.alloc(2 + 4 + 8 + 8)
+  nums.writeUInt16LE(opts.threshold, 0)
+  nums.writeUInt32LE(opts.timeLock ?? 0, 2)
+  nums.writeBigUInt64LE(opts.transactionIndex, 6)
+  nums.writeBigUInt64LE(0n, 14)
+  parts.push(nums, Buffer.from([0, 255])) // rent_collector None, bump
+  const len = Buffer.alloc(4)
+  len.writeUInt32LE(opts.members.length)
+  parts.push(len)
+  for (const [key, mask] of opts.members) parts.push(new PublicKey(key).toBuffer(), Buffer.from([mask]))
+  return Buffer.concat(parts)
+}
+
+const realFetch = globalThis.fetch
+afterEach(() => {
+  globalThis.fetch = realFetch
+})
+
+function mockRpc(accountData: Buffer | null, opts: { owner?: string; simulationErr?: unknown } = {}) {
+  const calls: string[] = []
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as { method: string }
+    calls.push(body.method)
+    if (body.method === 'getAccountInfo') {
+      const value = accountData
+        ? { data: [accountData.toString('base64'), 'base64'], executable: false, lamports: 1, owner: opts.owner ?? SQUADS_V4_PROGRAM_ID, rentEpoch: 0 }
+        : null
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value } }))
+    }
+    if (body.method === 'simulateTransaction') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value: { err: opts.simulationErr ?? null, logs: ['ok'], unitsConsumed: 450 } } }))
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { message: `unmocked ${body.method}` } }))
+  }) as typeof fetch
+  return calls
+}
+
+describe('squads: PDAs and wire format match @sqds/multisig', () => {
+  test('vault / transaction / proposal PDAs', () => {
+    expect(getSquadsVaultPda(MULTISIG, 0)).toBe(SDK.vault)
+    expect(getSquadsTransactionPda(MULTISIG, 7n)).toBe(SDK.transactionPda)
+    expect(getSquadsProposalPda(MULTISIG, 7n)).toBe(SDK.proposalPda)
+  })
+
+  test('vault_transaction_create is byte-identical to the SDK', () => {
+    const message = encodeSquadsTransactionMessage(SDK.vault, INNER)
+    const ix = buildVaultTransactionCreateIx({
+      multisig: MULTISIG, transactionPda: SDK.transactionPda, creator: CREATOR, rentPayer: CREATOR,
+      vaultIndex: 0, message, memo: 'pay vendor',
+    })
+    expect(ix.programId).toBe(SQUADS_V4_PROGRAM_ID)
+    expect(ix.data).toBe(SDK.vaultTransactionCreateData)
+    expect(ix.keys.map((k) => [k.pubkey, k.isSigner, k.isWritable])).toEqual([
+      [MULTISIG, false, true],
+      [SDK.transactionPda, false, true],
+      [CREATOR, true, false],
+      [CREATOR, true, true],
+      ['11111111111111111111111111111111', false, false],
+    ])
+  })
+
+  test('proposal_create and proposal_approve are byte-identical to the SDK', () => {
+    const pc = buildProposalCreateIx({ multisig: MULTISIG, proposalPda: SDK.proposalPda, creator: CREATOR, rentPayer: CREATOR, transactionIndex: 7n })
+    expect(pc.data).toBe(SDK.proposalCreateData)
+    expect(pc.keys.map((k) => [k.pubkey, k.isSigner, k.isWritable])).toEqual([
+      [MULTISIG, false, false],
+      [SDK.proposalPda, false, true],
+      [CREATOR, true, false],
+      [CREATOR, true, true],
+      ['11111111111111111111111111111111', false, false],
+    ])
+    const pa = buildProposalApproveIx({ multisig: MULTISIG, proposalPda: SDK.proposalPda, member: CREATOR })
+    expect(pa.data).toBe(SDK.proposalApproveData)
+    expect(pa.keys.map((k) => [k.pubkey, k.isSigner, k.isWritable])).toEqual([
+      [MULTISIG, false, false],
+      [CREATOR, true, true],
+      [SDK.proposalPda, false, true],
+    ])
+  })
+
+  test('decodes a Multisig account', () => {
+    const ms = decodeSquadsMultisig(MULTISIG, multisigAccountData({ threshold: 2, timeLock: 60, transactionIndex: 6n, members: [[CREATOR, 7], [RECIPIENT, 2]] }))
+    expect(ms.threshold).toBe(2)
+    expect(ms.timeLock).toBe(60)
+    expect(ms.transactionIndex).toBe(6n)
+    expect(ms.members).toHaveLength(2)
+    expect(ms.members[0].permissions).toEqual({ initiate: true, vote: true, execute: true })
+    expect(ms.members[1].permissions).toEqual({ initiate: false, vote: true, execute: false })
+  })
+
+  test('rejects data that is not a Multisig account', () => {
+    expect(() => decodeSquadsMultisig(MULTISIG, Buffer.alloc(100))).toThrow('not a Squads v4 multisig')
+  })
+})
+
+describe('squads: proposeToSquads', () => {
+  const account = multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7], [RECIPIENT, 2]] })
+
+  test('uses the next transaction index and reproduces the SDK instructions', async () => {
+    const calls = mockRpc(account)
+    const result = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: INNER, memo: 'pay vendor', autoApprove: true, rpcUrl: RPC })
+    expect(result.transactionIndex).toBe('7')
+    expect(result.vault).toBe(SDK.vault)
+    expect(result.instructions.map((i) => i.data)).toEqual([SDK.vaultTransactionCreateData, SDK.proposalCreateData, SDK.proposalApproveData])
+    expect(result.innerSimulation?.success).toBe(true)
+    expect(calls).toEqual(['getAccountInfo', 'simulateTransaction'])
+  })
+
+  test('rejects a creator that is not a member', async () => {
+    mockRpc(account)
+    await expect(proposeToSquads({ multisig: MULTISIG, creator: SDK.vault, instructions: INNER, rpcUrl: RPC, simulateInner: false })).rejects.toThrow('is not a member')
+  })
+
+  test('rejects a member without Initiate permission', async () => {
+    mockRpc(account)
+    await expect(proposeToSquads({ multisig: MULTISIG, creator: RECIPIENT, instructions: INNER, rpcUrl: RPC, simulateInner: false })).rejects.toThrow('Initiate')
+  })
+
+  test('rejects inner instructions signed by someone other than the vault, with a hint', async () => {
+    mockRpc(account)
+    const wrongAuthority: FlowInstruction[] = [{ ...INNER[0], keys: [{ pubkey: CREATOR, isSigner: true, isWritable: true }, INNER[0].keys[1]] }]
+    await expect(proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: wrongAuthority, rpcUrl: RPC, simulateInner: false })).rejects.toThrow('rebuild the instructions with the vault')
+  })
+
+  test('rejects an account not owned by Squads', async () => {
+    mockRpc(account, { owner: '11111111111111111111111111111111' })
+    await expect(proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: INNER, rpcUrl: RPC })).rejects.toThrow('not the Squads v4 program')
+  })
+
+  test('a failing inner simulation is a warning, not an error', async () => {
+    mockRpc(account, { simulationErr: { InstructionError: [0, { Custom: 1 }] } })
+    const result = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: INNER, rpcUrl: RPC })
+    expect(result.innerSimulation?.success).toBe(false)
+    expect(result.warnings.some((w) => w.includes('failed simulation'))).toBe(true)
+  })
+})
+
+describe('squads: decodeUnsignedTransaction', () => {
+  test('round-trips a legacy base58 transaction built with the vault as fee payer', async () => {
+    const tx = new Transaction({ feePayer: new PublicKey(SDK.vault), recentBlockhash: '11111111111111111111111111111111' })
+    tx.add(SystemProgram.transfer({ fromPubkey: new PublicKey(SDK.vault), toPubkey: new PublicKey(RECIPIENT), lamports: 1234567 }))
+    const serialized = bs58.encode(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+    const decoded = await decodeUnsignedTransaction(serialized, 'base58', RPC)
+    expect(decoded.version).toBe('legacy')
+    expect(decoded.lookupTableAddresses).toEqual([])
+    expect(decoded.instructions).toEqual([INNER[0]])
+  })
+
+  test('decodes a Transaction v1 (4096-byte format) and drops its config', async () => {
+    // Vault as writable signer: it is also the fee payer, and decompiled roles are message-wide.
+    const big: FlowInstruction = { programId: INNER[1].programId, keys: [{ pubkey: SDK.vault, isSigner: true, isWritable: true }], data: Buffer.alloc(1500, 7).toString('base64') }
+    const built = await buildUnsignedV1Transaction({
+      feePayer: SDK.vault,
+      blockhash: '11111111111111111111111111111111',
+      config: { computeUnitLimit: 200_000 },
+      instructions: [INNER[0], big].map((ix) => ({ programId: ix.programId, keys: ix.keys, data: Buffer.from(ix.data, 'base64') })),
+    })
+    expect(built.bytes.length).toBeGreaterThan(1232)
+    const decoded = await decodeUnsignedTransaction(built.base64, 'base64', RPC)
+    expect(decoded.version).toBe('v1')
+    expect(decoded.instructions).toEqual([INNER[0], big])
+  })
+})
+
+// Second SDK vector: inner message with an address lookup table and 2 ephemeral signers
+// (SDK vaultTransactionCreate with ephemeralSigners: 2 and addressLookupTableAccounts).
+const ALT_KEY = 'AhhdRu5YZdjVkKR3wbnUDaymVQL2ucjMQ63sZ3LFHsch'
+const ALT_ADDRESSES = [RECIPIENT, 'GThUX1Atko4tqhN2NaiTazWSeFWMuiUvfFnyJyUghFMJ', 'SysvarRent111111111111111111111111111111111']
+const EPH = ['FCqu9WuGkGEu6xbjH5B1emqYEpcKPHVAdoPohrdRYjf3', '91hRkFhUs1SZkErJL9MAhziqeGMmL6UbWGYnze2dwxVz']
+const SDK_ALT_VTX_DATA =
+  'MPpOqNDi2tMAAjABAAADAgAFMzW0hQ+cwZenQbK1d7Mt30Zi+osUXj57TmwKw/CoJ6zTDEvWRbJ7FOCnI+Uh+qpz8s/Tj1SxWmlX1diWkDbHnncLNLp+CRCXdZTulNMYh3+BlzYKs95OuVQ/uYnZgp5dAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFSlNamSkhBk0k6HFg2jh8fDW13bySu4HkH6hAQQVEjQQDAgAFDAACAAAABQAAAAAAAAADAgAGDAACAAAABgAAAAAAAAADAgABNAAAAAAAQEIPAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAIHAgEAeAGQJlpgHI9x/qBXuM2Mi36mXlmj5B9387Mt2Y9vWD673gIAAQECAA=='
+const ALT_INNER: FlowInstruction[] = [
+  { programId: '11111111111111111111111111111111', keys: [{ pubkey: SDK.vault, isSigner: true, isWritable: true }, { pubkey: RECIPIENT, isSigner: false, isWritable: true }], data: 'AgAAAAUAAAAAAAAA' },
+  { programId: '11111111111111111111111111111111', keys: [{ pubkey: SDK.vault, isSigner: true, isWritable: true }, { pubkey: ALT_ADDRESSES[1], isSigner: false, isWritable: true }], data: 'AgAAAAYAAAAAAAAA' },
+  { programId: '11111111111111111111111111111111', keys: [{ pubkey: SDK.vault, isSigner: true, isWritable: true }, { pubkey: EPH[0], isSigner: true, isWritable: true }], data: 'AAAAAEBCDwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==' },
+  { programId: 'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr', keys: [{ pubkey: ALT_ADDRESSES[2], isSigner: false, isWritable: false }, { pubkey: EPH[1], isSigner: true, isWritable: false }], data: 'eA==' },
+]
+
+describe('squads: lookup tables + ephemeral signers match @sqds/multisig', () => {
+  test('ephemeral signer PDAs', () => {
+    expect(getSquadsEphemeralSignerPda(SDK.transactionPda, 0)).toBe(EPH[0])
+    expect(getSquadsEphemeralSignerPda(SDK.transactionPda, 1)).toBe(EPH[1])
+  })
+
+  test('vault_transaction_create with a lookup table and 2 ephemeral signers is byte-identical', () => {
+    const table = new AddressLookupTableAccount({
+      key: new PublicKey(ALT_KEY),
+      state: { deactivationSlot: BigInt('18446744073709551615'), lastExtendedSlot: 0, lastExtendedSlotStartIndex: 0, authority: undefined, addresses: ALT_ADDRESSES.map((a) => new PublicKey(a)) },
+    })
+    const message = encodeSquadsTransactionMessage(SDK.vault, ALT_INNER, [table])
+    const ix = buildVaultTransactionCreateIx({
+      multisig: MULTISIG, transactionPda: SDK.transactionPda, creator: CREATOR, rentPayer: CREATOR,
+      vaultIndex: 0, ephemeralSigners: 2, message,
+    })
+    expect(ix.data).toBe(SDK_ALT_VTX_DATA)
+  })
+
+  test('proposeToSquads detects ephemeral signers from the inner instructions', async () => {
+    mockRpc(multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] }))
+    const result = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: ALT_INNER, rpcUrl: RPC, simulateInner: false })
+    expect(result.ephemeralSigners).toEqual(EPH)
+    expect(Buffer.from(result.instructions[0].data, 'base64')[9]).toBe(2) // ephemeral_signers after disc + vault_index
+  })
+
+  test('an unknown signer error points at the ephemeral signer to use', async () => {
+    mockRpc(multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] }))
+    const stranger: FlowInstruction[] = [{ ...ALT_INNER[2], keys: [ALT_INNER[2].keys[0], { pubkey: RECIPIENT, isSigner: true, isWritable: true }] }]
+    await expect(proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: stranger, rpcUrl: RPC, simulateInner: false })).rejects.toThrow(EPH[0])
+  })
+})
+
+describe('squads: transaction size', () => {
+  test('small proposals stay v0, large ones are recommended as Transaction v1', async () => {
+    mockRpc(multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] }))
+    const small = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: INNER, rpcUrl: RPC, simulateInner: false })
+    expect(small.recommendedTxVersion).toBe('v0')
+    expect(small.memberTransactionBytes).toBeLessThanOrEqual(1232)
+
+    const bigMemo: FlowInstruction = { programId: INNER[1].programId, keys: INNER[1].keys, data: Buffer.alloc(2000, 1).toString('base64') }
+    const big = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: [INNER[0], bigMemo], rpcUrl: RPC, simulateInner: false })
+    expect(big.recommendedTxVersion).toBe('v1')
+    expect(big.memberTransactionBytes).toBeGreaterThan(1232)
+    expect(big.memberTransactionBytes).toBeLessThanOrEqual(4096)
+    expect(big.warnings.some((w) => w.includes('Transaction v1'))).toBe(true)
+  })
+
+  test('a 2 KB proposal composes as one v1 transaction through the flow', async () => {
+    const bigDoc: FlowDocument = {
+      fdl: '1.0',
+      meta: { slug: 'test-squads-big', name: 'Test big', intent: 'test' },
+      inputs: { multisig: { type: 'pubkey' }, member: { type: 'pubkey' } },
+      outputs: { transactions: { type: 'transaction[]' } },
+      nodes: [
+        { id: 'proposal', type: 'squads.propose@1', in: { multisig: '$inputs.multisig', creator: '$inputs.member', instructions: [{ programId: INNER[1].programId, keys: INNER[1].keys, data: Buffer.alloc(2000, 1).toString('base64') }], simulateInner: false } },
+        { id: 'tx', type: 'solana.compose_transaction@1', in: { feePayer: '$inputs.member', instructions: '$proposal.instructions', txVersion: '$proposal.recommendedTxVersion', simulate: false, txConfig: { computeUnitLimit: 200000, loadedAccountsDataSizeLimit: 65536 } } },
+      ],
+    }
+    const compiled = await compile(bigDoc)
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    mockRpc(multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] }))
+    const base = globalThis.fetch
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { method: string; id: unknown }
+      if (body.method === 'getLatestBlockhash') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: 1 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 100 } } }))
+      }
+      return base(url, init)
+    }) as typeof fetch
+    const ctx: NodeContext = { db: {} as NodeContext['db'], cache: {} as NodeContext['cache'], idls: {} as NodeContext['idls'], rpcUrl: RPC }
+    const result = await run(compiled.plan, { multisig: MULTISIG, member: CREATOR }, ctx)
+    if (!result.ok) throw new Error(JSON.stringify(result.error))
+    const tx = result.nodeOutputs.tx as { transactions: { wireFormat: string; unsignedTransaction: string }[] }
+    expect(tx.transactions).toHaveLength(1)
+    expect(tx.transactions[0].wireFormat).toBe('v1')
+    const bytes = Buffer.from(tx.transactions[0].unsignedTransaction, 'base64').length
+    expect(bytes).toBeGreaterThan(1232)
+    expect(bytes).toBeLessThanOrEqual(4096)
+  })
+})
+
+describe('squads.propose@1 flow node', () => {
+  const doc: FlowDocument = {
+    fdl: '1.0',
+    meta: { slug: 'test-squads-transfer', name: 'Test Squads transfer', intent: 'test' },
+    inputs: {
+      multisig: { type: 'pubkey' },
+      member: { type: 'pubkey' },
+      recipient: { type: 'pubkey' },
+      lamports: { type: 'u64' },
+    },
+    outputs: { transactions: { type: 'transaction[]' } },
+    nodes: [
+      {
+        id: 'vault',
+        type: 'resolve.pda@1',
+        in: { program: SQUADS_V4_PROGRAM_ID, seeds: ['multisig', { kind: 'pubkey', value: '$inputs.multisig' }, 'vault', { kind: 'u8', value: '0' }] },
+      },
+      { id: 'transfer', type: 'solana.system_transfer@1', in: { from: '$vault.address', to: '$inputs.recipient', lamports: '$inputs.lamports' } },
+      { id: 'proposal', type: 'squads.propose@1', in: { multisig: '$inputs.multisig', creator: '$inputs.member', instructions: ['$transfer.instruction'], memo: 'test' } },
+      { id: 'tx', type: 'solana.compose_transaction@1', in: { feePayer: '$inputs.member', instructions: '$proposal.instructions', simulate: false, encoding: 'base58' } },
+    ],
+  }
+
+  test('derives the vault, proposes, and composes a base58 member transaction', async () => {
+    const compiled = await compile(doc)
+    expect(compiled.ok).toBe(true)
+    if (!compiled.ok) return
+    mockRpc(multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] }))
+    // compose_transaction fetches a blockhash through @solana/web3.js Connection.
+    const fetchWithBlockhash = globalThis.fetch
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body)) as { method: string; id: unknown }
+      if (body.method === 'getLatestBlockhash') {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: 1 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 100 } } }))
+      }
+      return fetchWithBlockhash(url, init)
+    }) as typeof fetch
+
+    const ctx: NodeContext = { db: {} as NodeContext['db'], cache: {} as NodeContext['cache'], idls: {} as NodeContext['idls'], rpcUrl: RPC }
+    const result = await run(compiled.plan, { multisig: MULTISIG, member: CREATOR, recipient: RECIPIENT, lamports: '1234567' }, ctx)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const proposal = result.nodeOutputs.proposal as { vault: string; transactionIndex: string; instructions: FlowInstruction[] }
+    expect(proposal.vault).toBe(SDK.vault)
+    expect(proposal.transactionIndex).toBe('7')
+    const tx = result.nodeOutputs.tx as { transactions: { unsignedTransaction: string; unsignedTransactionBase58?: string }[] }
+    expect(tx.transactions).toHaveLength(1)
+    const b58 = tx.transactions[0].unsignedTransactionBase58
+    expect(typeof b58).toBe('string')
+    expect(Buffer.from(bs58.decode(b58!)).toString('base64')).toBe(tx.transactions[0].unsignedTransaction)
+  })
+})

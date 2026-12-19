@@ -33,7 +33,8 @@ import {
   resolveCodamaType,
 } from '../services/idl-parser'
 import type { AnchorIDL, CodamaIDL } from '../services/idl-parser'
-import { buildTransaction, simulateInstruction, simulateRawTransaction, setBlockhashCacheDisabled } from '../services/tx-builder'
+import { buildTransaction, simulateInstruction, simulateRawTransaction, composeTransaction, setBlockhashCacheDisabled } from '../services/tx-builder'
+import { decodeUnsignedTransaction, fetchSquadsMultisig, getNextEphemeralSigners, getSquadsVaultPda, proposeToSquads } from '../services/squads'
 import { resolveSolanaRpcUrl, rpcUrlHost, fetchAccountInfo } from '../utils/solana-rpc'
 import { listPdaAccounts, derivePda, listCodamaPdaAccounts, deriveCodamaPda } from '../services/pda'
 import { isCodamaV2 } from '../services/codama-v2/detect'
@@ -49,7 +50,7 @@ import { searchProjects } from '../services/search'
 import { incrementEvent, EVENT_TYPE, MCP_TOOL } from '../services/analytics'
 import { fetchIDL } from '../services/idl-fetch'
 import { PROGRAM_ACCOUNTS_SELECTOR_ERROR, hasProgramAccountsSelector } from '../services/validation'
-import { validateTxOptions, describeWireFormat } from '../services/tx-v1'
+import { validateTxOptions, describeWireFormat, isTxV1Disabled } from '../services/tx-v1'
 import { provenanceBanner, latestIdlSource, NOT_MANUAL_IDL_SQL, parseSecure, SECURE_FALSE_HINT } from '../services/idl-provenance'
 
 // ── Env type (re-declared per project convention) ────────────────────────────
@@ -313,6 +314,66 @@ const simulateTransactionSchema = {
     .string()
     .optional()
     .describe('Optional full RPC URL override (e.g. Helius). Takes precedence over network. Must be an https URL on an allowlisted RPC provider (api.*.solana.com, helius-rpc.com, quiknode.pro, rpcpool.com).'),
+}
+
+const squadsNetworkFields = {
+  network: z
+    .enum(['mainnet-beta', 'devnet', 'testnet'])
+    .optional()
+    .describe('Solana cluster. Defaults to mainnet-beta. The Squads v4 program has the same address on mainnet and devnet.'),
+  rpcUrl: z
+    .string()
+    .optional()
+    .describe('Optional full RPC URL override. Must be an https URL on an allowlisted RPC provider (api.*.solana.com, helius-rpc.com, quiknode.pro, rpcpool.com).'),
+}
+
+const getSquadsMultisigSchema = {
+  multisig: z.string().describe('Base58 address of the Squads v4 multisig account (the multisig, not a vault).'),
+  vaultIndex: z.number().int().min(0).max(255).optional().describe('Vault index to report. Default 0 (the main vault).'),
+  ephemeralSigners: z
+    .number().int().min(0).max(16).optional()
+    .describe('Also list this many ephemeral signer addresses for the NEXT proposal — use them where a new account must sign (e.g. createAccount). Default 0.'),
+  ...squadsNetworkFields,
+}
+
+const flowInstructionSchema = z.object({
+  programId: z.string(),
+  keys: z.array(z.object({ pubkey: z.string(), isSigner: z.boolean(), isWritable: z.boolean() })),
+  data: z.string().describe('base64 instruction data'),
+})
+
+const proposeToSquadsSchema = {
+  multisig: z.string().describe('Base58 address of the Squads v4 multisig account (NOT the vault).'),
+  member: z
+    .string()
+    .describe('Base58 wallet of a multisig member with Initiate permission. It creates the proposal, pays rent + fees, and is the only signer of the returned transaction.'),
+  transaction: z
+    .string()
+    .optional()
+    .describe(
+      'An unsigned transaction whose instructions the VAULT should execute — e.g. the output of build_instruction called with ' +
+      'the vault address as authority/owner and feePayer. Legacy, v0 (lookup tables are resolved and reused) or v1. Either this or `instructions`.',
+    ),
+  encoding: z.enum(['base64', 'base58']).optional().describe('Encoding of `transaction`. Default base58 (build_instruction\'s default).'),
+  instructions: z
+    .array(flowInstructionSchema)
+    .optional()
+    .describe('Alternative to `transaction`: inner instructions as { programId, keys, data(base64) }. Signer keys must be the vault.'),
+  vaultIndex: z.number().int().min(0).max(255).optional().describe('Vault index. Default 0.'),
+  memo: z.string().max(200).optional().describe('Memo stored with the vault transaction (shown in Squads).'),
+  autoApprove: z.boolean().optional().describe('Also cast the member\'s approval vote in the same transaction (needs Vote permission). Default false.'),
+  draft: z.boolean().optional().describe('Create the proposal as Draft. Default false.'),
+  lookupTableAddresses: z
+    .array(z.string()).max(16).optional()
+    .describe('Existing address lookup tables to compress the inner message (also shrinks the later execute transaction). Tables used by `transaction` are added automatically.'),
+  ephemeralSigners: z
+    .number().int().min(0).max(255).optional()
+    .describe('Number of Squads ephemeral signers the inner instructions use. Default: detected (get their addresses from get_squads_multisig).'),
+  txVersion: z
+    .enum(['auto', 'v0', 'v1'])
+    .optional()
+    .describe('Member transaction format. auto (default): v0 when it fits 1232 bytes, else Transaction v1 (4096 bytes; the wallet must support v1).'),
+  ...squadsNetworkFields,
 }
 
 // ── MCP server factory ────────────────────────────────────────────────────────
@@ -1325,6 +1386,137 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           lines.push('', 'Simulation passed — transaction can be signed and sent.')
         }
 
+        return { content: [{ type: 'text', text: lines.join('\n') }] }
+      } catch (err: any) {
+        return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
+      }
+    },
+  )
+
+  // ── Tool 11: get_squads_multisig ─────────────────────────────────────────────
+
+  server.tool(
+    'get_squads_multisig',
+    'Read a Squads v4 multisig: members and their permissions (Initiate / Vote / Execute), threshold, time lock, ' +
+    'the next transaction index, and the vault PDA address + SOL balance. Use it before propose_to_squads to learn the ' +
+    'vault address (build inner instructions with it as authority) and to check that the proposing wallet is a member.',
+    getSquadsMultisigSchema,
+    async ({ multisig, vaultIndex, ephemeralSigners, network, rpcUrl }) => {
+      try {
+        incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.get_squads_multisig })
+        const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
+        const ms = await fetchSquadsMultisig(multisig, resolvedRpc)
+        const vault = getSquadsVaultPda(multisig, vaultIndex ?? 0)
+        const vaultInfo = await fetchAccountInfo(vault, resolvedRpc)
+        const perm = (p: { initiate: boolean; vote: boolean; execute: boolean }) =>
+          [p.initiate && 'Initiate', p.vote && 'Vote', p.execute && 'Execute'].filter(Boolean).join(', ') || 'none'
+        const lines = [
+          `**Squads multisig \`${multisig}\`** (${cluster})`,
+          '',
+          `Threshold: **${ms.threshold} of ${ms.members.length}**`,
+          `Time lock: ${ms.timeLock}s`,
+          `Last transaction index: ${ms.transactionIndex} (next proposal: ${ms.transactionIndex + 1n})`,
+          `Config authority: \`${ms.configAuthority}\`${ms.configAuthority === '11111111111111111111111111111111' ? ' (autonomous)' : ' (controlled)'}`,
+          '',
+          `**Vault ${vaultIndex ?? 0}:** \`${vault}\` — ${vaultInfo ? `${vaultInfo.lamports / 1e9} SOL` : 'not funded yet (0 SOL)'}`,
+          '',
+          '**Members:**',
+          ...ms.members.map((m) => `  - \`${m.key}\`: ${perm(m.permissions)}`),
+          '',
+          `Next: build the instructions with \`${vault}\` as the authority/owner/feePayer, then call propose_to_squads.`,
+        ]
+        if (ephemeralSigners) {
+          lines.push(
+            '',
+            `**Ephemeral signers for the next proposal (#${ms.transactionIndex + 1n}):**`,
+            ...getNextEphemeralSigners(multisig, ms.transactionIndex, ephemeralSigners).map((a, i) => `  - ${i}: \`${a}\``),
+            'They change if another proposal is created first.',
+          )
+        }
+        return { content: [{ type: 'text', text: lines.join('\n') }] }
+      } catch (err: any) {
+        return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
+      }
+    },
+  )
+
+  // ── Tool 12: propose_to_squads ───────────────────────────────────────────────
+
+  server.tool(
+    'propose_to_squads',
+    'Turn instructions into a Squads v4 multisig PROPOSAL instead of executing them. Pass the unsigned transaction from ' +
+    'build_instruction (built with the multisig VAULT as authority — see get_squads_multisig) or raw instructions. ' +
+    'Returns ONE unsigned transaction (base58 + base64) that the `member` wallet signs: it creates the vault transaction ' +
+    'and opens the proposal (optionally with the member\'s approval). Nothing moves until the multisig threshold approves ' +
+    'and someone executes it in Squads. Checks membership/permissions, preflights the inner instructions as the vault, ' +
+    'and simulates the member transaction. Address lookup tables and extra (ephemeral) signers are not supported.',
+    proposeToSquadsSchema,
+    async ({ multisig, member, transaction, encoding, instructions, vaultIndex, memo, autoApprove, draft, lookupTableAddresses, ephemeralSigners, txVersion, network, rpcUrl }) => {
+      try {
+        incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.propose_to_squads })
+        if (!transaction === !instructions) {
+          return { isError: true, content: [{ type: 'text', text: 'Error: pass exactly one of `transaction` or `instructions`.' }] }
+        }
+        const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
+        const txV1Disabled = isTxV1Disabled(env)
+        const decoded = transaction ? await decodeUnsignedTransaction(transaction, encoding ?? 'base58', resolvedRpc) : undefined
+        const inner = decoded ? decoded.instructions : instructions!
+
+        const proposal = await proposeToSquads({
+          multisig, creator: member, instructions: inner, vaultIndex, memo, autoApprove, draft, ephemeralSigners, txV1Disabled,
+          lookupTableAddresses: [...(lookupTableAddresses ?? []), ...(decoded?.lookupTableAddresses ?? [])],
+          rpcUrl: resolvedRpc,
+        })
+        const wireVersion = !txVersion || txVersion === 'auto' ? proposal.recommendedTxVersion : txVersion
+        if (wireVersion === 'v1' && txV1Disabled) {
+          return { isError: true, content: [{ type: 'text', text: `Error: the proposal needs Transaction v1 (~${proposal.memberTransactionBytes} bytes) but v1 is disabled on this server. Pass lookupTableAddresses or split the instructions.` }] }
+        }
+        const composed = await composeTransaction({
+          feePayer: member,
+          instructions: proposal.instructions,
+          rpcUrl: resolvedRpc,
+          txVersion: wireVersion,
+          txV1Disabled,
+          encoding: 'base58',
+        })
+        if (composed.transactions.length !== 1) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: `Error: the proposal does not fit in one ${wireVersion} transaction (~${proposal.memberTransactionBytes} bytes, ${proposal.innerMessageBytes}-byte inner message). ${wireVersion === 'v0' ? 'Use txVersion "v1" (4096 bytes), ' : ''}pass lookupTableAddresses, or split the instructions into smaller proposals.` }],
+          }
+        }
+        const tx = composed.transactions[0]
+        const wireBytes = Math.round((tx.unsignedTransaction.length * 3) / 4)
+        const inner_ = proposal.innerSimulation
+        const lines = [
+          `**Squads proposal #${proposal.transactionIndex}** for multisig \`${multisig}\` (${cluster})`,
+          '',
+          `Vault ${proposal.vaultIndex}: \`${proposal.vault}\``,
+          `Proposal: \`${proposal.proposalPda}\` — vault transaction \`${proposal.transactionPda}\``,
+          `Approvals needed: ${proposal.threshold}${autoApprove ? ' (this transaction casts 1)' : ''} · time lock ${proposal.timeLock}s`,
+          `Inner: ${proposal.innerInstructionCount} instruction(s), ${proposal.innerMessageBytes} bytes${proposal.lookupTableAddresses.length ? ` (${proposal.lookupTableAddresses.length} lookup table(s))` : ''}${proposal.ephemeralSigners.length ? `, ${proposal.ephemeralSigners.length} ephemeral signer(s)` : ''}`,
+          `Member transaction: ${tx.wireFormat}, ~${wireBytes} bytes`,
+          `Inner preflight as vault: ${inner_ ? (inner_.success ? `✅ success${inner_.computeUnits != null ? ` (${inner_.computeUnits} CU)` : ''}` : `❌ ${JSON.stringify(inner_.err)}`) : 'skipped'}`,
+          `Member transaction simulation: ${tx.simulation ? (tx.simulation.success ? '✅ success' : `❌ ${JSON.stringify(tx.simulation.err)}`) : 'skipped'}`,
+          ...(proposal.warnings.length ? ['', '**Warnings:**', ...proposal.warnings.map((w) => `  - ${w}`)] : []),
+          '',
+          `**Unsigned transaction — sign with \`${member}\`** (${tx.wireFormat})`,
+          ...(tx.wireFormat === 'v1' ? ['Transaction v1: the signing wallet must support v1. Send it with encoding base64 — RPC providers cap base58 at 1232 bytes.'] : []),
+          '',
+          'base58:',
+          '```',
+          tx.unsignedTransactionBase58 ?? '',
+          '```',
+          'base64:',
+          '```',
+          tx.unsignedTransaction,
+          '```',
+          '',
+          'After it lands, the proposal shows up in the Squads app for the other members to approve and execute.',
+        ]
+        if (inner_ && !inner_.success && inner_.logs.length) {
+          lines.push('', '**Inner preflight logs:**', ...inner_.logs.slice(-15).map((l) => `  ${l}`))
+        }
         return { content: [{ type: 'text', text: lines.join('\n') }] }
       } catch (err: any) {
         return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }

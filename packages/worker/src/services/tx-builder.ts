@@ -1290,11 +1290,19 @@ export interface ComposeTransactionRequest {
   txConfig?: TxV1Config
   /** Server kill switch (TX_V1_DISABLED) forwarded from the runtime context; makes txVersion 'v1' an error. */
   txV1Disabled?: boolean
+  /**
+   * Opt-in extra encoding. `unsignedTransaction` is ALWAYS base64 (unchanged contract);
+   * 'base58' additionally fills `unsignedTransactionBase58` on every transaction, for
+   * wallets/tools (Squads, Phantom deep links, Solana Explorer inspector) that take base58.
+   */
+  encoding?: 'base64' | 'base58'
 }
 
 export interface ComposedTransaction {
   /** base64-encoded unsigned wire transaction in `wireFormat` (v0 unless the request opted into another version). */
   unsignedTransaction: string
+  /** Same wire bytes as `unsignedTransaction`, base58-encoded. Present only when the request set `encoding: 'base58'`. */
+  unsignedTransactionBase58?: string
   /** Format of `unsignedTransaction`. */
   wireFormat: TxVersion
   /** How many of the request's instructions landed in this transaction. */
@@ -1576,6 +1584,13 @@ export async function composeTransaction(request: ComposeTransactionRequest): Pr
     offset += size
 
     const entry: ComposedTransaction = { unsignedTransaction, wireFormat: version, instructionCount: size }
+    if (request.encoding === 'base58') {
+      const raw = Uint8Array.from(atob(unsignedTransaction), (c) => c.charCodeAt(0))
+      entry.unsignedTransactionBase58 = base58Encode(raw)
+      if (raw.length > LEGACY_MAX_TX_BYTES) {
+        risk.reasons.push(`transaction is ${raw.length} bytes: fine to sign from base58, but send it with encoding base64 — RPC providers cap base58 at ${LEGACY_MAX_TX_BYTES} bytes`)
+      }
+    }
     if (request.simulate !== false) {
       entry.simulation = await simulateRawTransaction(unsignedTransaction, 'base64', request.rpcUrl)
     }

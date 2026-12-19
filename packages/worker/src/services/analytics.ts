@@ -40,6 +40,8 @@ export const MCP_TOOL = {
   list_flows: 15,
   get_flow_metadata: 16,
   estimate_flow: 17,
+  get_squads_multisig: 18,
+  propose_to_squads: 19,
 } as const
 
 /** Convert current UTC date to YYYYMMDD integer (e.g. 20260427) */

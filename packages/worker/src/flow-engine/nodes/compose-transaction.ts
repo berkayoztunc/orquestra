@@ -28,6 +28,8 @@ export interface ComposeTransactionNodeInput {
   txVersion?: TxVersion
   /** v1 only: { priorityFeeLamports?, computeUnitLimit?, loadedAccountsDataSizeLimit?, heapSize? }. Unset limits are measured via simulation. */
   txConfig?: TxV1Config
+  /** 'base58' adds `unsignedTransactionBase58` next to the (always base64) `unsignedTransaction`. */
+  encoding?: 'base64' | 'base58'
 }
 
 export type ComposeTransactionNodeOutput = ComposeTransactionResponse
@@ -48,6 +50,7 @@ export const composeTransactionNode: NodeImplementation<ComposeTransactionNodeIn
       txVersion: input.txVersion ?? ctx.txVersion,
       txConfig: input.txConfig,
       txV1Disabled: ctx.txV1Disabled,
+      encoding: input.encoding,
     })
   },
 }

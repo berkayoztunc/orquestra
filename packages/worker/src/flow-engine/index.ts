@@ -20,5 +20,6 @@ import './nodes/find-in-array'
 import './nodes/compose-transaction'
 import './nodes/external-http'
 import './nodes/system-transfer'
+import './nodes/squads-propose'
 
 export function registerAllNodes(): void {}

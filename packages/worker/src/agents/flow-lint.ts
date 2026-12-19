@@ -66,7 +66,9 @@ const OUTPUT_FIELDS: Map<string, Set<string>> = new Map(
  */
 export function lintDeliverable(doc: FlowDocument): string[] {
   const types = doc.nodes.map((n) => n.type)
-  const builds = types.filter((t) => t.startsWith('orquestra.build_instruction')).length
+  // Instruction producers: IDL-driven build_instruction, plus the fixed-format native builders
+  // (system_transfer) that a Squads proposal flow may use with no IDL at all.
+  const builds = types.filter((t) => t.startsWith('orquestra.build_instruction') || t.startsWith('solana.system_transfer')).length
   const composes = types.filter((t) => t.startsWith('solana.compose_transaction')).length
   const errors: string[] = []
   if (builds === 0) {

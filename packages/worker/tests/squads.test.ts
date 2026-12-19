@@ -14,6 +14,7 @@ import {
   getSquadsEphemeralSignerPda,
   decodeUnsignedTransaction,
   proposeToSquads,
+  describeProposal,
 } from '../src/services/squads'
 import { buildUnsignedV1Transaction } from '../src/services/tx-v1'
 import { compile } from '../src/flow-engine/compiler'
@@ -468,6 +469,7 @@ describe('squads: transaction buffer route', () => {
     const p = result.nodeOutputs.proposal as { strategy: string; transactionCount: number; sourceTransactionVersion: string }
     const txs = (result.nodeOutputs.tx as { transactions: { wireFormat: string; unsignedTransactionBase58: string }[] }).transactions
     expect(p.sourceTransactionVersion).toBe('legacy')
+    expect((p as unknown as { memo: string }).memo).toBe('Orquestra: System, Memo (2 ix)')
     expect(p.strategy).toBe('buffer')
     expect(txs.length).toBe(p.transactionCount)
     expect(txs.length).toBeGreaterThan(1)
@@ -475,5 +477,51 @@ describe('squads: transaction buffer route', () => {
       expect(t.wireFormat).toBe('v0')
       expect(bs58.decode(t.unsignedTransactionBase58).length).toBeLessThanOrEqual(1232)
     }
+  })
+})
+
+describe('squads: fewer inputs (vault, encoding, memo detected)', () => {
+  const account = multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] })
+  const sourceTx = (vaultIndex: number, signs = true) => {
+    const vault = new PublicKey(getSquadsVaultPda(MULTISIG, vaultIndex))
+    const tx = new Transaction({ feePayer: vault, recentBlockhash: PublicKey.default.toBase58() })
+    if (signs) tx.add(SystemProgram.transfer({ fromPubkey: vault, toPubkey: new PublicKey(RECIPIENT), lamports: 5 }))
+    else tx.add({ programId: new PublicKey(INNER[1].programId), keys: [], data: Buffer.from('no signer') })
+    return Buffer.from(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+  }
+
+  test('detects the vault index from the signing vault', async () => {
+    mockRpc(account)
+    const decoded = await decodeUnsignedTransaction(bs58.encode(sourceTx(3)), 'auto', RPC)
+    const p = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: decoded.instructions, vaultHint: decoded.feePayer, rpcUrl: RPC, simulateInner: false })
+    expect(p.vaultIndex).toBe(3)
+    expect(p.vault).toBe(getSquadsVaultPda(MULTISIG, 3))
+  })
+
+  test('falls back to the fee payer when no instruction is signed by a vault', async () => {
+    mockRpc(account)
+    const decoded = await decodeUnsignedTransaction(sourceTx(2, false).toString('base64'), 'auto', RPC)
+    expect(decoded.encoding).toBe('base64')
+    const p = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: decoded.instructions, vaultHint: decoded.feePayer, rpcUrl: RPC, simulateInner: false })
+    expect(p.vaultIndex).toBe(2)
+  })
+
+  test('refuses instructions signed by two different vaults', async () => {
+    mockRpc(account)
+    const v0 = getSquadsVaultPda(MULTISIG, 0), v1 = getSquadsVaultPda(MULTISIG, 1)
+    const ixs: FlowInstruction[] = [v0, v1].map((v) => ({ programId: INNER[1].programId, keys: [{ pubkey: v, isSigner: true, isWritable: false }], data: '' }))
+    await expect(proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: ixs, rpcUrl: RPC, simulateInner: false })).rejects.toThrow(/several vaults/)
+  })
+
+  test('auto encoding reads base58 and base64 alike', async () => {
+    const bytes = sourceTx(0)
+    const a = await decodeUnsignedTransaction(bs58.encode(bytes), 'auto', RPC)
+    const b = await decodeUnsignedTransaction(bytes.toString('base64'), 'auto', RPC)
+    expect(a.encoding).toBe('base58')
+    expect(b.instructions).toEqual(a.instructions)
+  })
+
+  test('default memo summarizes the programs', () => {
+    expect(describeProposal(INNER)).toBe('Orquestra: System, Memo (2 ix)')
   })
 })

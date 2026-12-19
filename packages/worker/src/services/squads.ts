@@ -70,6 +70,8 @@ const SEED_TRANSACTION_BUFFER = enc.encode('transaction_buffer')
 
 /** How many ephemeral signer slots auto-detection probes. Squads stores the count as a u8. */
 const MAX_AUTO_EPHEMERAL_SIGNERS = 16
+/** How many vault indexes vault auto-detection probes. */
+const MAX_AUTO_VAULTS = 16
 
 class SquadsError extends Error {
   constructor(message: string) {
@@ -462,6 +464,29 @@ function requestHeapFrameIx(bytes: number): FlowInstruction {
   return { programId: COMPUTE_BUDGET_PROGRAM_ID, keys: [], data: Buffer.from(data).toString('base64') }
 }
 
+/**
+ * Which vault the instructions were built for: the vault index whose PDA signs them
+ * (or, failing that, pays for the source transaction). Probes indexes 0-15; 0 when
+ * nothing points at a vault.
+ */
+function detectVaultIndex(multisig: string, instructions: FlowInstruction[], feePayer: string | undefined, programId?: string): number {
+  const vaults = new Map<string, number>()
+  for (let i = 0; i < MAX_AUTO_VAULTS; i++) vaults.set(getSquadsVaultPda(multisig, i, programId), i)
+  const signing = new Set<number>()
+  for (const ix of instructions) {
+    for (const k of ix.keys) {
+      const i = k.isSigner ? vaults.get(k.pubkey) : undefined
+      if (i !== undefined) signing.add(i)
+    }
+  }
+  if (signing.size > 1) {
+    throw new SquadsError(`The instructions are signed by several vaults of this multisig (indexes ${[...signing].join(', ')}); a proposal runs as one vault — split them.`)
+  }
+  if (signing.size === 1) return [...signing][0]
+  const payer = feePayer ? vaults.get(feePayer) : undefined
+  return payer ?? 0
+}
+
 // ─── Inner simulation ────────────────────────────────────────────────────────
 
 export interface InnerSimulation {
@@ -540,6 +565,9 @@ export interface DecodedUnsignedTransaction {
   /** Lookup tables the transaction loaded accounts from — reuse them for the proposal. */
   lookupTableAddresses: string[]
   version: 'legacy' | 'v0' | 'v1'
+  /** The source transaction's fee payer — normally the vault it was built for. */
+  feePayer: string
+  encoding: 'base58' | 'base64'
 }
 
 /**
@@ -551,10 +579,30 @@ export interface DecodedUnsignedTransaction {
  */
 export async function decodeUnsignedTransaction(
   serialized: string,
-  encoding: 'base64' | 'base58',
+  encoding: 'base64' | 'base58' | 'auto',
   rpcUrl: string,
 ): Promise<DecodedUnsignedTransaction> {
-  const bytes = encoding === 'base64' ? base64ToBytes(serialized) : decodeBase58(serialized)
+  const text = serialized.trim()
+  if (encoding === 'auto') {
+    // A character outside the base58 alphabet (+ / = 0 O I l) can only be base64. Otherwise try
+    // base58 first and fall back to base64: a valid transaction rarely parses both ways.
+    if (/[^1-9A-HJ-NP-Za-km-z]/.test(text)) return decodeUnsignedTransaction(text, 'base64', rpcUrl)
+    try {
+      return await decodeUnsignedTransaction(text, 'base58', rpcUrl)
+    } catch (e58) {
+      try {
+        return await decodeUnsignedTransaction(text, 'base64', rpcUrl)
+      } catch {
+        throw e58
+      }
+    }
+  }
+  let bytes: Uint8Array
+  try {
+    bytes = encoding === 'base64' ? base64ToBytes(text) : decodeBase58(text)
+  } catch (e) {
+    throw new SquadsError(`Could not parse the transaction (${encoding}): ${e instanceof Error ? e.message : String(e)}`)
+  }
   const kit = await import('@solana/kit')
   let compiled: {
     version: 'legacy' | number
@@ -620,7 +668,32 @@ export async function decodeUnsignedTransaction(
     .filter((ix) => ix.programId !== COMPUTE_BUDGET_PROGRAM_ID)
 
   const version = compiled.version === 'legacy' ? 'legacy' : compiled.version === 0 ? 'v0' : 'v1'
-  return { instructions, lookupTableAddresses, version }
+  return { instructions, lookupTableAddresses, version, feePayer: String(staticAccounts[0]), encoding }
+}
+
+const KNOWN_PROGRAMS: Record<string, string> = {
+  [SYSTEM_PROGRAM_ID]: 'System',
+  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: 'Token',
+  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: 'Token-2022',
+  ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: 'Associated Token',
+  MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr: 'Memo',
+  BPFLoaderUpgradeab1e11111111111111111111111: 'BPF Loader',
+  Stake11111111111111111111111111111111111111: 'Stake',
+  [SQUADS_V4_PROGRAM_ID]: 'Squads',
+}
+
+/**
+ * A short default memo for a proposal: what it runs, by program, in order —
+ * e.g. "Orquestra: System, Token (3 ix)". Unknown programs show as abbreviated addresses.
+ */
+export function describeProposal(instructions: FlowInstruction[]): string {
+  const names: string[] = []
+  for (const ix of instructions) {
+    const name = KNOWN_PROGRAMS[ix.programId] ?? `${ix.programId.slice(0, 4)}…${ix.programId.slice(-4)}`
+    if (!names.includes(name)) names.push(name)
+  }
+  const list = names.length > 4 ? `${names.slice(0, 4).join(', ')} +${names.length - 4}` : names.join(', ')
+  return `Orquestra: ${list} (${instructions.length} ix)`
 }
 
 /**
@@ -653,7 +726,10 @@ export interface ProposeToSquadsInput {
   creator: string
   /** Inner instructions the vault will execute once approved. Signers must be the vault or this transaction's ephemeral signers. */
   instructions: FlowInstruction[]
+  /** Default: detected from the inner signers / `vaultHint` (vault indexes 0-15), else 0. */
   vaultIndex?: number
+  /** The source transaction's fee payer, used to detect the vault when no inner instruction is signed by one. */
+  vaultHint?: string
   memo?: string
   /** Add the creator's own approval vote in the same transaction (requires Vote permission). */
   autoApprove?: boolean
@@ -694,6 +770,8 @@ export interface ProposeToSquadsResult {
   /** Squads instructions, in order — compose them into one transaction with feePayer = creator. */
   instructions: FlowInstruction[]
   multisig: string
+  /** Memo stored with the vault transaction (shown in Squads), or null. */
+  memo: string | null
   vault: string
   vaultIndex: number
   transactionIndex: string
@@ -739,10 +817,13 @@ export async function proposeToSquads(input: ProposeToSquadsInput): Promise<Prop
     throw new SquadsError(`ephemeralSigners must be an integer 0-255, got ${input.ephemeralSigners}`)
   }
 
-  const vaultIndex = input.vaultIndex ?? 0
   const ms = await fetchSquadsMultisig(input.multisig, input.rpcUrl, input.programId)
-  const vault = getSquadsVaultPda(input.multisig, vaultIndex, input.programId)
   const warnings: string[] = []
+  const vaultIndex = input.vaultIndex ?? detectVaultIndex(input.multisig, inner, input.vaultHint, input.programId)
+  const vault = getSquadsVaultPda(input.multisig, vaultIndex, input.programId)
+  if (input.vaultHint && input.vaultHint !== vault && input.vaultHint !== input.creator) {
+    warnings.push(`The source transaction's fee payer ${input.vaultHint} is not vault ${vaultIndex} (${vault}); its fee payer is ignored, the vault pays inside the proposal.`)
+  }
 
   const member = ms.members.find((m) => m.key === input.creator)
   if (!member) {
@@ -952,6 +1033,7 @@ export async function proposeToSquads(input: ProposeToSquadsInput): Promise<Prop
     innerMessageBytes: message.length,
     memberTransactionBytes,
     recommendedTxVersion,
+    memo: input.memo ?? null,
     recommendedTxConfig: needsHeap && recommendedTxVersion === 'v1' ? { heapSize: SQUADS_HEAP_BYTES } : null,
     strategy,
     transactionCount,

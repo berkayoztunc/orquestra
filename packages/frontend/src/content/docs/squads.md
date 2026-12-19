@@ -56,9 +56,9 @@ transaction to sign.
 | `multisig` | Squads v4 multisig account (not the vault). |
 | `member` | Member wallet with Initiate permission. It's the only signer of the returned transaction. |
 | `transaction` | Unsigned transaction whose instructions the vault should run: legacy, v0 (its lookup tables are resolved and reused) or v1. Pass this or `instructions`. |
-| `encoding` | Encoding of `transaction`: `base58` (default, as `build_instruction` returns) or `base64`. |
+| `encoding` | Encoding of `transaction`: `base58` or `base64`. Detected when omitted. |
 | `instructions` | Alternative to `transaction`: a list of `{ programId, keys, data (base64) }`. |
-| `vaultIndex` | Vault index. Default `0`. |
+| `vaultIndex` | Vault index. Detected when omitted: the vault that signs the instructions (or pays the source transaction), else `0`. |
 | `memo` | Stored with the vault transaction and shown in Squads. |
 | `autoApprove` | Also casts the member's approval in the same transaction. Default `false`. |
 | `draft` | Creates the proposal as Draft. Default `false`. |
@@ -101,7 +101,7 @@ The result's `tx.transactions[0].unsignedTransactionBase58` is the transaction t
 
 ### Propose any transaction: `squads-create-proposal`
 
-**`squads-create-proposal`** is the general version. Give it any unsigned transaction built with the vault as authority, whether it comes from `build_instruction`, another flow or any other tool. The flow does the rest: it decodes the transaction, runs every check below, creates the vault transaction and proposal, and returns the member transactions in order.
+**`squads-create-proposal`** is the general version. Give it any unsigned transaction built with the vault as authority, whether it comes from `build_instruction`, another flow or any other tool. The flow does the rest. It detects the encoding and which vault the transaction was built for, and runs every check below. It requires the instructions to succeed as the vault right now. Then it creates the vault transaction and proposal and returns the member transactions in order.
 
 ```json
 {
@@ -109,22 +109,20 @@ The result's `tx.transactions[0].unsignedTransactionBase58` is the transaction t
   "inputs": {
     "multisig": "BzDigxXFwafDA9HUd2JCM7PbG7Ha9v5xKqh6urTrKMSc",
     "member": "<member wallet>",
-    "transaction": "<unsigned base58 transaction, vault as authority>",
-    "memo": "Q1 vendor payment",
-    "autoApprove": true
+    "transaction": "<unsigned transaction, vault as authority>"
   }
 }
 ```
 
+Three inputs are required. The rest have sensible defaults:
+
 | Input | Default | Meaning |
 | --- | --- | --- |
-| `multisig`, `member` | — | Squads v4 multisig and the proposing member (Initiate permission). |
-| `transaction` | — | Unsigned legacy, v0 or v1 transaction. Its lookup tables are reused. |
-| `encoding` | `base58` | `base58` or `base64`. |
-| `memo` | `Proposed via Orquestra` | Shown in Squads. |
+| `multisig` | — | Squads v4 multisig account (not the vault). |
+| `member` | — | Proposing member with Initiate permission. Signs every returned transaction. |
+| `transaction` | — | Unsigned legacy, v0 or v1 transaction, base58 or base64 (detected). Its lookup tables are reused. The vault is detected from it: the vault that signs its instructions, or else its fee payer. |
+| `memo` | summary | Shown in Squads. By default a short summary such as `Orquestra: System, Token (3 ix)`. |
 | `autoApprove` | `false` | Also casts the member's vote. |
-| `strict` | `true` | Stops the run if the instructions would fail as the vault right now. |
-| `vaultIndex` | `0` | Vault index. |
 | `maxTxVersion` | `v0` | `v0` works in every wallet. `v1` packs large proposals into fewer 4096-byte transactions, but the wallet must support Transaction v1. |
 
 `tx.transactions` is the list to sign. Usually there's one. For a large proposal there are several, and `proposal.transactionCount` says how many: sign each one with the member wallet and send them **in order**, waiting for each to confirm. See [Large proposals](#size-and-advanced-options).

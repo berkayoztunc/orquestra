@@ -20,7 +20,7 @@
  * the inner instructions as the vault. Thin wrapper over `services/squads.ts`.
  */
 
-import { decodeUnsignedTransaction, proposeToSquads, type ProposeToSquadsResult } from '../../services/squads'
+import { decodeUnsignedTransaction, describeProposal, proposeToSquads, type ProposeToSquadsResult } from '../../services/squads'
 import type { FlowInstruction, NodeContext, NodeImplementation } from '../types'
 import { registerNode } from '../node-registry'
 
@@ -31,8 +31,11 @@ interface SquadsProposeNodeInput {
   instructions?: (FlowInstruction | null | undefined)[]
   /** Unsigned legacy/v0/v1 transaction whose instructions the vault should run (e.g. a flow input). */
   transaction?: string
+  /** Default: detected. */
   encoding?: 'base58' | 'base64'
+  /** Default: detected from the instructions (the vault that signs them / pays the source tx). */
   vaultIndex?: number
+  /** Default: a short summary of what the proposal runs. Pass "" for no memo. */
   memo?: string
   autoApprove?: boolean
   draft?: boolean
@@ -61,15 +64,17 @@ const squadsProposeNode: NodeImplementation<SquadsProposeNodeInput, SquadsPropos
     if (!hasTx && listed.length === 0) throw new Error('squads.propose: nothing to propose — pass `instructions` or `transaction`')
 
     const decoded = hasTx
-      ? await decodeUnsignedTransaction(input.transaction!.trim(), input.encoding === 'base64' ? 'base64' : 'base58', ctx.rpcUrl)
+      ? await decodeUnsignedTransaction(input.transaction!, input.encoding === 'base64' || input.encoding === 'base58' ? input.encoding : 'auto', ctx.rpcUrl)
       : undefined
+    const inner = decoded ? decoded.instructions : listed
 
     const result = await proposeToSquads({
       multisig: input.multisig,
       creator: input.creator,
-      instructions: decoded ? decoded.instructions : listed,
+      instructions: inner,
       vaultIndex: optNumber(input.vaultIndex),
-      memo: input.memo,
+      vaultHint: decoded?.feePayer,
+      memo: input.memo === undefined || input.memo === null ? describeProposal(inner) : input.memo || undefined,
       autoApprove: truthy(input.autoApprove),
       draft: truthy(input.draft),
       simulateInner: input.simulateInner === undefined ? undefined : truthy(input.simulateInner),

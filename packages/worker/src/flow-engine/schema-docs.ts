@@ -234,14 +234,16 @@ export const NODE_CATALOG: NodeCatalogEntry[] = [
     input:
       '{ multisig: pubkey (the multisig account, NOT the vault), creator: pubkey (member wallet; signs + pays ' +
       'rent), instructions?: FlowInstruction[] (bare $refs, `?` allowed) | transaction?: string (unsigned tx, ' +
-      'exactly one of the two), encoding?: \'base58\' | \'base64\' (for transaction; default base58), vaultIndex?: u8 ' +
-      '(default 0), memo?: string, autoApprove?: boolean (default false; needs Vote permission), draft?: boolean ' +
+      'exactly one of the two), encoding?: \'base58\' | \'base64\' (for transaction; detected by default), vaultIndex?: u8 ' +
+      '(default: detected — the vault 0-15 that signs the instructions or pays the source tx, else 0), memo?: string ' +
+      '(default: a short summary like "Orquestra: System, Token (3 ix)"; "" for none), autoApprove?: boolean ' +
+      '(default false; needs Vote permission), draft?: boolean ' +
       '(default false), simulateInner?: boolean (default true), failOnInnerSimulation?: boolean (default false), ' +
       'lookupTableAddresses?: pubkey[] (existing ALTs to compress the inner message), ephemeralSigners?: u8 ' +
       '(default: detected), maxTxVersion?: \'v0\' | \'v1\' (default v1), strategy?: \'auto\' | \'single\' | \'buffer\' ' +
       '(default auto) }',
     output:
-      '{ instructions: FlowInstruction[], strategy: \'single\' | \'buffer\', transactionCount: number, ' +
+      '{ instructions: FlowInstruction[], memo: string | null, strategy: \'single\' | \'buffer\', transactionCount: number, ' +
       'recommendedTxVersion: \'v0\' | \'v1\', recommendedTxConfig: { heapSize } | null (pass to compose txConfig), buffer?: { address, index, chunks }, multisig, vault, vaultIndex, ' +
       'transactionIndex: string, transactionPda, proposalPda, ephemeralSigners: pubkey[], lookupTableAddresses: ' +
       'pubkey[], threshold, timeLock, memberCount, creatorPermissions: { initiate, vote, execute }, ' +

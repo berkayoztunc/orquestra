@@ -94,7 +94,13 @@ The user guide is the site page `/docs/squads`
   by simulating the packing so it is in that tx and never twice in one tx); v1 gets
   `recommendedTxConfig: { heapSize }` for compose `txConfig`.
 - **Strict:** `failOnInnerSimulation` turns the inner preflight failure into an error
-  (logs tail included). The generic flow defaults `strict` to true.
+  (logs tail included). The generic flow always sets it.
+- **Detection (fewer inputs):** `vaultIndex` defaults to the vault (indexes 0-15) whose PDA
+  signs the inner instructions, else the source tx fee payer (`vaultHint`), else 0. Two
+  different signing vaults is an error. `decodeUnsignedTransaction(..., 'auto')` picks
+  base64 when the text has non-base58 characters, else tries base58 then base64. The node
+  fills `memo` with `describeProposal()` (`Orquestra: System, Token (3 ix)`) unless given
+  (`""` = none).
 - **Execution:** the execute transaction carries the inner *accounts*, not the data. Large
   data does not affect it, but many accounts do, and lookup tables are the fix for that.
 

@@ -10,7 +10,7 @@ node itself.
 | Slug | Inputs | What it proposes |
 |---|---|---|
 | `squads-sol-transfer` | `multisig`, `member`, `recipient`, `lamports`, `memo?`, `autoApprove?` | SOL transfer from vault 0 |
-| `squads-create-proposal` | `multisig`, `member`, `transaction`, `encoding?`, `memo?`, `autoApprove?`, `strict?` (true), `vaultIndex?`, `maxTxVersion?` (v0) | Any unsigned tx (vault as authority) → vault transaction + proposal; large ones via the transaction buffer as several ordered txs |
+| `squads-create-proposal` | `multisig`, `member`, `transaction`, `memo?` (auto summary), `autoApprove?`, `maxTxVersion?` (v0) — vault index and encoding detected, inner simulation always strict | Any unsigned tx (vault as authority) → vault transaction + proposal; large ones via the transaction buffer as several ordered txs |
 
 `squads-sol-transfer` compiled, passed `flow-lint`, and ran end-to-end on mainnet on
 2026-12-19 against a real 2-of-5 multisig: the inner preflight and the member transaction

@@ -26,8 +26,11 @@ const MCP_TOOL_NAMES: Record<number, string> = {
   15: 'list_flows',
   16: 'get_flow_metadata',
   17: 'estimate_flow',
+  18: 'get_squads_multisig',
+  19: 'propose_to_squads',
 }
-const MAIN_TOOL_IDS = Array.from({ length: 11 }, (_, i) => i)
+// Main Orquestra MCP: ids 0-10 plus the Squads tools (18, 19), which were added after the flow ids.
+const MAIN_TOOL_IDS = [...Array.from({ length: 11 }, (_, i) => i), 18, 19]
 const FLOW_TOOL_IDS = Array.from({ length: 7 }, (_, i) => i + 11)
 
 const COLORS = {
@@ -547,7 +550,7 @@ export default function Analytics(): JSX.Element {
         <KpiCard
           label="MCP calls · 30d"
           value={derived ? compact(derived.mcp30) : '–'}
-          sub={derived ? `${derived.activeTools} of 18 tools used` : undefined}
+          sub={derived ? `${derived.activeTools} of ${MAIN_TOOL_IDS.length + FLOW_TOOL_IDS.length} tools used` : undefined}
           delta={derived?.mcpTrend.delta}
           spark={model?.mcp}
           color={COLORS.mcp}
@@ -753,7 +756,7 @@ export default function Analytics(): JSX.Element {
             <SectionLabel right={derived ? <span className="font-mono text-[11px] text-sand-1000">{fmt(derived.toolTotal)} calls · 30d</span> : undefined}>MCP tool demand</SectionLabel>
             {model && derived && derived.toolTotal > 0 ? (
               <div className="grid gap-6 md:grid-cols-2">
-                <ToolList title="Orquestra MCP · 11 tools" ids={MAIN_TOOL_IDS} counts={model.toolCounts} total={derived.toolTotal} />
+                <ToolList title={`Orquestra MCP · ${MAIN_TOOL_IDS.length} tools`} ids={MAIN_TOOL_IDS} counts={model.toolCounts} total={derived.toolTotal} />
                 <ToolList title="Flow Engine MCP · 7 tools" ids={FLOW_TOOL_IDS} counts={model.toolCounts} total={derived.toolTotal} />
               </div>
             ) : (

@@ -116,6 +116,8 @@ These tools are read-oriented plus transaction building, live account fetching, 
 | `get_program_data` | Query `getProgramAccounts` for a project's program ID. Supports discriminator filters, `dataSize`, raw `memcmp`, fixed-field IDL filters, decoded results, Helius V2 pagination, and optional raw base64. |
 | `simulate_instruction` | Accepts the same optional `txVersion`/`txConfig`. Preflight an instruction against the RPC without signing. Returns success/failure, compute units, and a decoded Anchor error name when a custom program error is hit. Use before signing to catch mistakes early. |
 | `simulate_transaction` | Preflight a full transaction against the RPC without signing, for cases involving multiple instructions. |
+| `get_squads_multisig` | Read a Squads v4 multisig: members and permissions, threshold, time lock, next transaction index, vault address and balance. |
+| `propose_to_squads` | Wrap a built transaction (vault as authority) into a Squads v4 proposal; returns one unsigned base58/base64 transaction for a member to sign. See [Squads Proposals](/docs/squads). |
 
 ## Manual-IDL programs (secure)
 

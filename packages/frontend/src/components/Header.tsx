@@ -29,6 +29,7 @@ const docsItems = [
   { to: '/docs/mcp', label: 'MCP Server' },
   { to: '/docs/cli', label: 'CLI' },
   { to: '/docs/flow-engine', label: 'Flow Engine' },
+  { to: '/docs/squads', label: 'Squads Proposals' },
 ]
 
 // One control height for the whole desktop bar (h-9 = 36px): links, dropdown trigger, buttons and the

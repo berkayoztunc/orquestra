@@ -15,11 +15,30 @@ import { HeroDecor } from '@/ui/HeroDecor'
 
 const proofStats = [
   { value: '30s', label: 'IDL to hosted API' },
-  // 11 tools in the main Orquestra MCP server + 7 in the Flow Engine MCP
-  // server (services/analytics.ts's MCP_TOOL enum, ids 0-17) = 18 total.
-  { value: '18', label: 'MCP tools for agents' },
+  // 13 tools in the main Orquestra MCP server (incl. the 2 Squads tools) + 7 in the
+  // Flow Engine MCP server (services/analytics.ts's MCP_TOOL enum, ids 0-19) = 20 total.
+  { value: '20', label: 'MCP tools for agents' },
   { value: '0', label: 'client SDKs required' },
 ]
+
+const squadsSteps: [string, string][] = [
+  ['Build with the vault', 'API, MCP, flow or agent: any instruction, with the Squads vault as authority.'],
+  ['Wrap as a proposal', 'Orquestra checks membership, preflights it as the vault, and adds create + propose (+ your vote).'],
+  ['Member signs', 'One base58 transaction in Phantom, Solflare, Ledger or signer-mcp. The team approves in Squads.'],
+]
+
+const squadsExample = `> Propose sending 0.5 SOL from our Squads vault
+  to 4Nd1…DB4T and approve it with my vote.
+
+get_squads_multisig  → vault 4SuH…Ct1y · 2 of 5
+build_instruction    → transfer (authority = vault)
+propose_to_squads    → proposal #7
+
+  inner preflight as vault   ✓
+  member tx simulation       ✓  v0 · 512 bytes
+
+Sign with your member wallet (base58):
+  4hXq9…Zr2w`
 
 function Chip({ children, strong = false }: { children: React.ReactNode; strong?: boolean }): JSX.Element {
   return (
@@ -497,6 +516,43 @@ export default function Home(): JSX.Element {
                 </div>
               </div>
             ))}
+          </div>
+        </Section>
+
+        <Section eyebrow="New · Squads multisig" title="AI proposes. Your multisig approves.">
+          <div className="grid gap-px overflow-hidden border border-border-low bg-border-low lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+            <div className="flex flex-col gap-5 bg-bg1 p-6">
+              <p className="text-sm leading-6 text-sand-1200">
+                Build any instruction with Orquestra, using your Squads vault as the authority, and get it back as a
+                Squads v4 <strong className="text-sand-1600">proposal</strong>: one unsigned transaction any member
+                wallet can sign. Nothing leaves the vault until your threshold approves.
+              </p>
+              <ol className="space-y-3">
+                {squadsSteps.map(([title, desc], i) => (
+                  <li key={title} className="flex gap-3">
+                    <span className="flex size-6 shrink-0 items-center justify-center bg-sand-1600 font-mono text-[11px] text-sand-50">{i + 1}</span>
+                    <div>
+                      <h3 className="text-sm font-semibold text-sand-1600">{title}</h3>
+                      <p className="mt-0.5 text-sm leading-6 text-sand-1200">{desc}</p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <div className="mt-auto flex flex-wrap gap-2">
+                {['MCP: propose_to_squads', 'Flow: squads.propose@1', 'v0 → v1 up to 4 KB', 'Lookup tables', 'Ephemeral signers'].map((c) => (
+                  <Chip key={c}>{c}</Chip>
+                ))}
+              </div>
+              <Link to="/docs/squads" className={buttonClassName({ variant: 'secondary', size: 'md' }) + ' self-start'}>
+                Squads proposals guide <ArrowRight className="size-4" aria-hidden="true" />
+              </Link>
+            </div>
+            <div className="flex flex-col bg-bg1">
+              <p className="border-b border-border-low px-4 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-sand-1100">
+                Example · agent prompt → member transaction
+              </p>
+              <pre className="flex-1 overflow-x-auto whitespace-pre-wrap p-4 font-mono text-xs leading-5 text-sand-1500">{squadsExample}</pre>
+            </div>
           </div>
         </Section>
 

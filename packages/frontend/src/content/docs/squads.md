@@ -1,0 +1,151 @@
+## What it does
+
+[Squads](https://squads.so) multisigs keep funds in a **vault**, a PDA owned by the Squads v4 program. A vault can't sign an ordinary transaction. Anything it does has to start as a **proposal**: a member submits the instructions, the other members vote, and once the threshold is reached the proposal is executed.
+
+Orquestra builds that proposal for you. You build an instruction the way you normally would: an API call, an MCP tool, a flow or an AI agent. The only difference is that you use the **vault** as the authority. Orquestra then wraps it into one unsigned transaction that **any member wallet** can sign, including Phantom, Solflare, Backpack, a hardware wallet or `signer-mcp`. When that transaction lands, the proposal appears in the Squads app, where the other members approve and execute it.
+
+```text
+build instruction (authority = vault)
+        │
+        ▼
+propose_to_squads / squads.propose@1
+        │   vault_transaction_create  → stores the instructions under the next index
+        │   proposal_create           → opens voting
+        │   proposal_approve          → optional: the member's own vote
+        ▼
+one unsigned transaction (base58 + base64) → a member signs → proposal is live in Squads
+```
+
+**Nothing moves when the member signs.** The member's transaction only *creates* the proposal. The vault pays out after the multisig's own threshold approves and someone with Execute permission runs it. Orquestra never signs anything, and an AI agent using these tools can only *propose*.
+
+## Before you start
+
+- A **Squads v4** multisig. The program is `SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf`, at the same address on mainnet and devnet.
+- The **multisig address**. This is the multisig account, not the vault. In the Squads app it's under Settings.
+- A **member wallet** with the **Initiate** permission. It signs the proposal transaction and pays its fees and the rent for the new proposal accounts. If the multisig has a rent collector set, that rent can be reclaimed later. `autoApprove` also needs the **Vote** permission.
+- The **vault address**. Get it from `get_squads_multisig`, or derive it from seeds `["multisig", multisig, "vault", u8 index]` under the Squads program. The main vault is index `0`.
+
+## Option 1: MCP (AI agents)
+
+Two tools on the main Orquestra MCP server (`/mcp`):
+
+| Tool | What it does |
+| --- | --- |
+| `get_squads_multisig` | Members and their permissions, threshold, time lock, next transaction index, and the vault address with its SOL balance. |
+| `propose_to_squads` | Takes the unsigned transaction from `build_instruction` (or raw instructions) and returns the member's proposal transaction in base58 and base64, after checking membership and preflighting both the inner instructions and the member transaction. |
+
+A typical agent run:
+
+1. `get_squads_multisig({ multisig })` returns the vault address and confirms the member can propose.
+2. `build_instruction({ projectId, instruction, accounts: { authority: <vault>, ... }, feePayer: <vault>, ... })` builds the instruction. Every account that has to *sign* must be the vault.
+3. `propose_to_squads({ multisig, member, transaction: <build_instruction output>, memo, autoApprove })` returns the proposal transaction.
+4. The member signs and sends it with their wallet or `signer-mcp`.
+
+Try this prompt:
+
+```text
+Using Orquestra, propose a transfer of 0.5 SOL from the vault of Squads multisig <MULTISIG>
+to <RECIPIENT>. I'm member <MY_WALLET>. Approve it with my vote and give me the base58
+transaction to sign.
+```
+
+`propose_to_squads` inputs:
+
+| Field | Description |
+| --- | --- |
+| `multisig` | Squads v4 multisig account (not the vault). |
+| `member` | Member wallet with Initiate permission. It's the only signer of the returned transaction. |
+| `transaction` | Unsigned transaction whose instructions the vault should run: legacy, v0 (its lookup tables are resolved and reused) or v1. Pass this or `instructions`. |
+| `encoding` | Encoding of `transaction`: `base58` (default, as `build_instruction` returns) or `base64`. |
+| `instructions` | Alternative to `transaction`: a list of `{ programId, keys, data (base64) }`. |
+| `vaultIndex` | Vault index. Default `0`. |
+| `memo` | Stored with the vault transaction and shown in Squads. |
+| `autoApprove` | Also casts the member's approval in the same transaction. Default `false`. |
+| `draft` | Creates the proposal as Draft. Default `false`. |
+| `lookupTableAddresses` | Existing address lookup tables that compress the proposal. Tables used by `transaction` are added automatically. |
+| `ephemeralSigners` | Number of Squads ephemeral signers used. Detected automatically by default. |
+| `txVersion` | `auto` (default), `v0` or `v1`. `auto` uses v0 when the proposal fits 1232 bytes and Transaction v1 (4096 bytes) otherwise. |
+| `network` / `rpcUrl` | Cluster or RPC override. Default `mainnet-beta`. |
+
+## Option 2: Flows (no code)
+
+The Flow Engine has a `squads.propose@1` node, so any flow can end in a Squads proposal instead of a direct transaction. The ready-made **`squads-sol-transfer`** flow proposes a SOL transfer out of a vault. You give it six fields:
+
+| Input | Description |
+| --- | --- |
+| `multisig` | Squads multisig account |
+| `member` | Proposing member (signs + pays) |
+| `recipient` | Where the vault sends SOL |
+| `lamports` | Amount (1 SOL = 1,000,000,000) |
+| `memo` | Optional, default `Proposed via Orquestra` |
+| `autoApprove` | Optional, default `false` |
+
+Run it from the Flow Engine MCP:
+
+```typescript
+estimate_flow({
+  "slug": "squads-sol-transfer",
+  "inputs": {
+    "multisig": "<MULTISIG>",
+    "member": "<MY_WALLET>",
+    "recipient": "<RECIPIENT>",
+    "lamports": "500000000"
+  },
+  "network": "mainnet-beta"
+})
+```
+
+The result's `tx.transactions[0].unsignedTransactionBase58` is the transaction to sign. `proposal` holds the vault, proposal address, transaction index and the preflight results.
+
+### Making any flow propose through Squads
+
+Three changes turn a regular flow into a Squads proposal flow:
+
+1. Derive the vault with `resolve.pda@1`:
+
+   ```json
+   { "id": "vault", "type": "resolve.pda@1", "in": {
+       "program": "SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf",
+       "seeds": ["multisig", { "kind": "pubkey", "value": "$inputs.multisig" }, "vault", { "kind": "u8", "value": "0" }] } }
+   ```
+
+2. Use `$vault.address` wherever the flow used the user's wallet as authority or owner, including ATAs: `resolve.ata@1` accepts PDA owners.
+3. Before the final `solana.compose_transaction@1`, add `squads.propose@1`. Compose its output with the member as fee payer and with `txVersion` taken from the node, so big proposals switch to Transaction v1 automatically:
+
+   ```json
+   { "id": "proposal", "type": "squads.propose@1", "in": {
+       "multisig": "$inputs.multisig", "creator": "$inputs.member",
+       "instructions": ["$ix.instruction"], "memo": "$inputs.memo" } },
+   { "id": "tx", "type": "solana.compose_transaction@1", "in": {
+       "feePayer": "$inputs.member", "instructions": "$proposal.instructions",
+       "txVersion": "$proposal.recommendedTxVersion", "encoding": "base58" } }
+   ```
+
+`solana.compose_transaction@1` takes `encoding: "base58"` and then adds `unsignedTransactionBase58` next to the base64 `unsignedTransaction`. This works in every flow, not only Squads ones.
+
+## Signing the result
+
+The member transaction is an ordinary unsigned transaction with a single signer, the member. It's v0 for normal proposals and Transaction v1 for big ones. Sign it the same way as any Orquestra transaction (see [Sign & Send](/docs/sign-and-send)): decode it, refresh the blockhash if it's older than about a minute, sign and send. When it confirms, the proposal appears in the Squads app under the multisig's transactions, ready for the other members.
+
+## Checks Orquestra runs
+
+Before returning the transaction, Orquestra:
+
+- confirms the address is a **Squads v4 multisig** account. Passing the vault instead is a common mistake and returns a clear error.
+- confirms the member exists and has **Initiate** permission, plus **Vote** when `autoApprove` is on.
+- refuses inner instructions that need a signer other than the vault. The usual cause is building with your own wallet as authority, and the error says which key.
+- **preflights the inner instructions as the vault** against current chain state. A failure doesn't block the proposal but comes back as a warning, because a proposal that can't execute is usually a mistake.
+- **simulates the member transaction**, which runs the real Squads `VaultTransactionCreate` / `ProposalCreate` / `ProposalApprove` logic.
+- uses the multisig's **next transaction index**. If another proposal lands first, the transaction fails cleanly; rebuild it and sign again.
+
+## Size and advanced options
+
+- **Big proposals.** Nearly all of the member transaction is the stored inner message. Up to 1232 bytes it's a v0 transaction. Above that Orquestra switches to **Transaction v1** (SIMD-0385, 4096 bytes), so a proposal can carry about 3.5 KB of instructions. The signing wallet must support v1. Sign it from base58 or base64, but send it with base64, because RPC providers cap base58 at 1232 bytes.
+- **Lookup tables.** Pass `lookupTableAddresses`, or build the source transaction with lookup tables, to store accounts as table indexes. This shrinks the proposal and also the **execute** transaction. The execute transaction only carries accounts, never instruction data, so lookup tables are what matter for proposals that touch many accounts.
+- **Ephemeral signers.** Some instructions need a fresh keypair to sign, for example creating a new account. Inside Squads that role goes to an *ephemeral signer*, a PDA the Squads program signs for at execution. `get_squads_multisig({ multisig, ephemeralSigners: n })` lists the addresses for the next proposal. Build with them, and `propose_to_squads` detects them automatically. They're tied to the transaction index, so if another proposal lands first, rebuild.
+
+## Limits
+
+- **Squads v4 only.** v3 and the Squads Smart Account program aren't supported.
+- **One member transaction**: 4096 bytes with Transaction v1. Bigger proposals need lookup tables or splitting. Orquestra's size limits follow the network, so larger packets will apply here too once they're live on mainnet.
+- Orquestra only **creates** proposals. Voting by the other members and execution happen in Squads or any v4 client.

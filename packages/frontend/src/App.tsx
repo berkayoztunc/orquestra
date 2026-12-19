@@ -16,6 +16,7 @@ import MCP from '@/pages/MCP'
 import API from '@/pages/API'
 import Packages from '@/pages/Packages'
 import FlowEngine from '@/pages/FlowEngine'
+import Squads from '@/pages/Squads'
 import Analytics from '@/pages/Analytics'
 import Lists from '@/pages/Lists'
 import ListsDocs from '@/pages/ListsDocs'
@@ -56,6 +57,7 @@ function App(): JSX.Element {
             <Route path="/docs/api" element={<API />} />
             <Route path="/docs/packages" element={<Packages />} />
             <Route path="/docs/flow-engine" element={<FlowEngine />} />
+            <Route path="/docs/squads" element={<Squads />} />
             <Route path="/docs/lists" element={<ListsDocs />} />
           </Route>
         </Routes>

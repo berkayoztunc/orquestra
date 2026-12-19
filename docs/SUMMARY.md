@@ -13,6 +13,7 @@
 - [Flow Engine: Client Guide (MCP)](flow-engine-client-guide.md)
 - [Flow Engine: Admin Guide](flow-engine-admin-guide.md)
 - [Flow Engine: Full Design Doc](flow-engine-design.md)
+- [Squads Proposals](squads.md)
 - [Agent Skills](agent-skills.md)
 - [Published Packages](packages.md)
 - [User CLI](user-cli.md)

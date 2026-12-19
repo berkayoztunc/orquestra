@@ -192,6 +192,40 @@ Returns:
 
 Use this before asking a user to sign a transaction.
 
+### `get_squads_multisig`
+
+Read a Squads v4 multisig.
+
+Inputs:
+
+- `multisig` - the multisig account (not the vault)
+- `vaultIndex` - default `0`
+- `ephemeralSigners` - optional count; lists the ephemeral signer addresses for the next proposal
+- `network` / `rpcUrl`
+
+Returns members with Initiate/Vote/Execute permissions, threshold, time lock, last and next
+transaction index, config authority, and the vault address with its SOL balance.
+
+### `propose_to_squads`
+
+Wrap instructions into a Squads v4 proposal. See [Squads Proposals](squads.md).
+
+Inputs:
+
+- `multisig` - the multisig account
+- `member` - member wallet with Initiate permission; the only signer of the result
+- `transaction` + `encoding` (`base58` default, or `base64`) - an unsigned legacy/v0/v1 tx built with the vault as authority, e.g. from `build_instruction` (lookup tables are resolved and reused); **or** `instructions` - `{ programId, keys, data(base64) }[]`
+- `lookupTableAddresses` - optional ALTs to compress the inner message
+- `ephemeralSigners` - optional, detected by default
+- `txVersion` - `auto` (default: v0 when it fits 1232 bytes, else v1 up to 4096), `v0` or `v1`
+- `vaultIndex` - default `0`
+- `memo`, `autoApprove` (needs Vote), `draft`
+- `network` / `rpcUrl`
+
+Returns one unsigned v0 transaction (base58 and base64), the proposal/transaction PDAs and
+index, the threshold, the inner preflight (run as the vault), the member transaction
+simulation, and warnings.
+
 ### `list_pda_accounts`
 
 List PDA-derivable accounts and seed schemas.

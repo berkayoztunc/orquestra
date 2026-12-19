@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { ArrowRight, Check, ChevronDown, ChevronRight, CircleDot, Copy, Loader2, Play, RotateCcw, Search, Sparkles, X } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, CircleDot, Copy, Loader2, Play, RotateCcw, Search, X } from 'lucide-react'
 import { listFlows, runFlowEstimate, type FlowRunResponse, type FlowSummary } from '../api/client'
 import CodeBlock from '../components/CodeBlock'
 import { PageShell } from '@/ui/PageShell'
@@ -36,6 +36,16 @@ const isNumeric = (t: string): boolean => /^[ui]\d+$/.test(t)
 const isFloat = (t: string): boolean => /^f\d+$/.test(t)
 const short = (v: string, n = 4): string => (v.length > n * 2 + 1 ? `${v.slice(0, n)}…${v.slice(-n)}` : v)
 const pretty = (s: string): string => s.replace(/_/g, ' ')
+const ACRONYMS = new Set(['spl', 'amm', 'ore', 'a2a', 'cpmm', 'nft', 'sol', 'dex'])
+/** "jurassic_fi_token_sale" → "Jurassic Fi Token Sale", "spl-token" → "SPL Token". */
+const protocolLabel = (s: string): string =>
+  s
+    .split(/[_\-\s]+/)
+    .filter(Boolean)
+    .map((w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
+    .join(' ')
+/** Names repeat their protocol ("ORE: Claim SOL Rewards"); the list already groups by protocol. */
+const displayName = (f: FlowSummary): string => f.meta.name.replace(/^[^:]{1,24}:\s+/, '')
 
 function validate(type: string, raw: string): string | null {
   const v = raw.trim()
@@ -301,68 +311,33 @@ function Studio({ flow }: { flow: FlowSummary }): JSX.Element {
 
   return (
     <div className="min-w-0 space-y-6">
-      {/* Header */}
       <header>
-        <div className="flex flex-wrap items-center gap-2">
-          {flow.protocol && <span className="font-mono text-[11px] uppercase tracking-[0.12em] text-sand-1000">{flow.protocol}</span>}
-          <span className="border border-sand-1600 bg-sand-1600 px-2 py-0.5 font-mono text-[11px] uppercase tracking-[0.08em] text-bg1">{pretty(flow.intent)}</span>
-          {networks.map((n) => (
-            <span key={n} className="border border-border-low bg-sand-100 px-2 py-0.5 font-mono text-[11px] text-sand-1300">
-              {n}
-            </span>
-          ))}
-        </div>
-        <h2 className="mt-2 text-2xl font-semibold tracking-tight text-sand-1600">{flow.meta.name}</h2>
-        <p className="mt-1.5 max-w-3xl text-sm leading-6 text-sand-1200">{flow.meta.description || 'No description provided for this flow.'}</p>
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 font-mono text-[11px] text-sand-1100">
-          <button type="button" onClick={() => copy('slug', flow.slug)} className="inline-flex items-center gap-1.5 hover:text-sand-1600">
-            {copied === 'slug' ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        <p className="flex flex-wrap items-center gap-2 font-mono text-[11px] uppercase tracking-[0.12em] text-sand-1100">
+          {flow.protocol && <span>{protocolLabel(flow.protocol)}</span>}
+          {flow.protocol && <span aria-hidden="true">·</span>}
+          <span>{pretty(flow.intent)}</span>
+        </p>
+        <h2 className="mt-1.5 text-2xl font-semibold tracking-tight text-sand-1600">{flow.meta.name}</h2>
+        {flow.meta.description && <p className="mt-1.5 line-clamp-3 max-w-3xl text-sm leading-6 text-sand-1200">{flow.meta.description}</p>}
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] text-sand-1100">
+          <button type="button" onClick={() => copy('slug', flow.slug)} className="inline-flex min-h-8 items-center gap-1.5 hover:text-sand-1600" aria-label={`Copy slug ${flow.slug}`}>
+            {copied === 'slug' ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
             {flow.slug}
           </button>
           {(flow.meta.programs ?? []).map((id) => (
-            <Link key={id} to={`/project/${id}`} className="inline-flex items-center gap-1 underline-offset-4 hover:text-sand-1600 hover:underline" title={id}>
-              program {short(id)} <ArrowRight className="size-3" />
+            <Link key={id} to={`/project/${id}`} className="inline-flex min-h-8 items-center gap-1 underline-offset-4 hover:text-sand-1600 hover:underline" title={id}>
+              program {short(id)} <ArrowRight className="size-3" aria-hidden="true" />
             </Link>
           ))}
         </div>
       </header>
 
-      {/* How it works */}
-      <div className="grid items-stretch gap-2 md:grid-cols-[1fr_auto_1.2fr_auto_1fr]" aria-label="How this flow works">
-        <div className="border border-border-low bg-bg1 p-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-sand-1000">You provide</p>
-          <div className="mt-2 flex flex-wrap gap-1">
-            {entries.slice(0, 6).map(([n]) => (
-              <span key={n} className="border border-border-low bg-sand-50 px-1.5 py-0.5 font-mono text-[10px] text-sand-1400">
-                {n}
-              </span>
-            ))}
-            {entries.length > 6 && <span className="font-mono text-[10px] text-sand-1000">+{entries.length - 6}</span>}
-          </div>
-        </div>
-        <ChevronRight className="mx-auto hidden size-4 self-center text-sand-1000 md:block" aria-hidden="true" />
-        <div className="border border-sand-1600 bg-sand-1600 p-3 text-bg1">
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] opacity-70">Flow Engine</p>
-          <p className="mt-2 text-xs leading-5">Resolves PDAs and token accounts, reads on-chain state, builds the instruction, then simulates the transaction.</p>
-        </div>
-        <ChevronRight className="mx-auto hidden size-4 self-center text-sand-1000 md:block" aria-hidden="true" />
-        <div className="border border-border-low bg-bg1 p-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-sand-1000">You get</p>
-          <p className="mt-2 text-xs leading-5 text-sand-1300">
-            {Object.entries(flow.outputs)
-              .map(([n, s]) => `${n} (${(s as Spec).type})`)
-              .join(', ') || 'Unsigned transactions'}
-            . Sign it with your own wallet.
-          </p>
-        </div>
-      </div>
-
       {/* Run it */}
       <section className="border border-border-low bg-bg1" aria-label="Run this flow">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-low px-4 py-3">
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-sand-1600">
-            <Sparkles className="size-4" aria-hidden="true" />
-            Try it live
+          <h3 className="text-sm font-semibold text-sand-1600">
+            {entries.length > 0 ? `Inputs · ${entries.length}` : 'Run'}
+            <span className="ml-2 font-normal text-sand-1100">runs against the live chain, nothing is signed</span>
           </h3>
           <div className="flex items-center gap-2">
             {sample && (
@@ -429,20 +404,14 @@ function Studio({ flow }: { flow: FlowSummary }): JSX.Element {
                 ))}
               </select>
             ) : null}
-            <div role="radiogroup" aria-label="Transaction format" className="inline-flex h-10 border border-border-medium">
-              {(['v0', 'legacy', 'v1'] as TxFormat[]).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  role="radio"
-                  aria-checked={txFormat === f}
-                  onClick={() => setTxFormat(f)}
-                  className={cn('px-3 font-mono text-xs transition-colors', txFormat === f ? 'bg-sand-1600 text-bg1' : 'bg-bg1 text-sand-1200 hover:bg-sand-100')}
-                >
-                  {f}
-                </button>
-              ))}
-            </div>
+            <label className="flex items-center gap-2 text-xs text-sand-1200">
+              Format
+              <select value={txFormat} onChange={(e) => setTxFormat(e.target.value as TxFormat)} className="input h-10 w-28 font-mono text-xs">
+                <option value="v0">v0</option>
+                <option value="legacy">legacy</option>
+                <option value="v1">v1 (4 KB)</option>
+              </select>
+            </label>
             <button
               type="submit"
               disabled={running}
@@ -516,7 +485,12 @@ function Studio({ flow }: { flow: FlowSummary }): JSX.Element {
       </section>
 
       {/* Use it elsewhere */}
-      <section aria-label="Use this flow from your own code">
+      <details className="group border border-border-low bg-bg1">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-4 text-sm font-semibold text-sand-1600 [&::-webkit-details-marker]:hidden">
+          Use it from your agent or code
+          <ChevronDown className="size-4 text-sand-1100 transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="border-t border-border-low p-4">
         <div role="tablist" aria-label="Integration" className="mb-3 inline-flex h-9 border border-border-low">
           {(
             [
@@ -538,19 +512,20 @@ function Studio({ flow }: { flow: FlowSummary }): JSX.Element {
           ))}
         </div>
         {tab === 'mcp' && (
-          <CodeBlock language="typescript" code={mcpSnippet(flow, liveInputs, network)} copyable wrapLongLines title="Flow Engine MCP — estimate_flow" />
+          <CodeBlock language="typescript" code={mcpSnippet(flow, liveInputs, network)} copyable wrapLongLines title="Orquestra MCP — estimate_flow" />
         )}
         {tab === 'rest' && <CodeBlock language="bash" code={curlSnippet(flow, liveInputs, network, txFormat)} copyable wrapLongLines title="REST" />}
         {tab === 'contract' && (
           <CodeBlock language="json" code={JSON.stringify({ inputs: flow.inputs, outputs: flow.outputs }, null, 2)} copyable wrapLongLines title="Published contract" />
         )}
         <p className="mt-2 text-xs text-sand-1100">
-          The snippets use the values from the form above.{' '}
+          Uses the values from the form.{' '}
           <Link to="/docs/flow-engine" className="underline underline-offset-4 hover:text-sand-1600">
             How flows work →
           </Link>
         </p>
-      </section>
+        </div>
+      </details>
     </div>
   )
 }
@@ -714,20 +689,6 @@ function CollapseDiagram(): JSX.Element {
         <text x="844" y="266" textAnchor="end" fontSize="9.5" fontFamily={mono} fill={paper} opacity=".7">simulated</text>
       </g>
     </svg>
-  )
-}
-
-/** One-line version of the same story, shown once a flow is open. */
-function CollapseBar(): JSX.Element {
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border border-border-low bg-bg1 px-4 py-2.5 font-mono text-xs text-sand-1300">
-      <span className="text-sand-1100 line-through decoration-sand-700">{RAW_ACCOUNTS} accounts + {RAW_ARGS} args</span>
-      <ChevronRight className="size-3.5 text-sand-1000" aria-hidden="true" />
-      <span className="bg-sand-1600 px-2 py-0.5 text-bg1">Flow Engine</span>
-      <ChevronRight className="size-3.5 text-sand-1000" aria-hidden="true" />
-      <span className="font-semibold text-sand-1600">{FLOW_INPUTS.length} inputs</span>
-      <span className="ml-auto hidden text-[11px] text-sand-1000 sm:inline">PumpFun buy, for example</span>
-    </div>
   )
 }
 
@@ -923,12 +884,10 @@ export default function Flows(): JSX.Element {
         title="Flows"
         description={
           <>
-            Ready-made recipes that turn a few inputs into a transaction you can sign. Pick one on the left, fill in the inputs and run it against
-            the live chain — nothing is signed or sent. Then copy the same call into your agent. See{' '}
+            Pick a flow, fill in a few inputs, get a transaction you can sign.{' '}
             <a href="/docs/flow-engine" className="text-ink underline underline-offset-4 hover:no-underline">
-              the docs
-            </a>{' '}
-            to publish your own.
+              How it works
+            </a>
           </>
         }
         className="space-y-6"
@@ -972,9 +931,9 @@ export default function Flows(): JSX.Element {
                 ) : (
                   groups.map(([protocol, list]) => (
                     <div key={protocol}>
-                      <p className="sticky top-0 z-10 flex items-center justify-between border-b border-border-low bg-sand-50 px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-sand-1100">
-                        {protocol}
-                        <span>{list.length}</span>
+                      <p className="sticky top-0 z-10 flex items-center justify-between border-b border-border-low bg-sand-50 px-3 py-1.5 text-xs font-semibold text-sand-1400">
+                        {protocolLabel(protocol)}
+                        <span className="font-mono font-normal text-sand-1100">{list.length}</span>
                       </p>
                       <ul>
                         {list.map((f) => {
@@ -986,12 +945,12 @@ export default function Flows(): JSX.Element {
                                 onClick={() => choose(f.slug)}
                                 aria-current={active ? 'true' : undefined}
                                 className={cn(
-                                  'flex w-full items-center gap-2 border-l-2 px-3 py-2 text-left transition-colors',
+                                  'flex min-h-10 w-full items-start justify-between gap-3 border-l-2 px-3 py-2 text-left transition-colors',
                                   active ? 'border-sand-1600 bg-sand-100' : 'border-transparent hover:bg-sand-50',
                                 )}
                               >
-                                <span className="w-16 shrink-0 truncate font-mono text-[10px] uppercase tracking-[0.06em] text-sand-1000">{pretty(f.intent)}</span>
-                                <span className={cn('min-w-0 flex-1 truncate text-sm', active ? 'font-semibold text-sand-1600' : 'text-sand-1300')}>{f.meta.name}</span>
+                                <span className={cn('min-w-0 text-sm leading-5', active ? 'font-semibold text-sand-1600' : 'text-sand-1300')}>{displayName(f)}</span>
+                                <span className="mt-0.5 shrink-0 font-mono text-[10px] uppercase tracking-[0.06em] text-sand-1100">{pretty(f.intent)}</span>
                               </button>
                             </li>
                           )
@@ -1005,29 +964,21 @@ export default function Flows(): JSX.Element {
 
             {/* Studio */}
             <main className="min-w-0 space-y-6" aria-live="polite">
-              {/* The Flow Engine story: full size until a flow is opened, then it folds into one line. */}
-              <div className={cn('grid transition-[grid-template-rows] duration-500 ease-in-out', selected ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]')} aria-hidden={selected ? 'true' : undefined}>
-                <div className="overflow-hidden">
-                  <section className="border border-border-low bg-bg1 p-4 sm:p-6">
-                    <h2 className="text-lg font-semibold text-sand-1600 sm:text-xl">From dozens of accounts to a handful of inputs</h2>
-                    <p className="mt-1 max-w-2xl text-sm leading-6 text-sand-1200">
-                      A raw Solana instruction makes you find, derive and order every account. A flow does that for you: you give it the few things only you
-                      know, and the Flow Engine resolves the rest.
-                    </p>
-                    <div className="mt-4 overflow-x-auto">
-                      <div className="min-w-[640px]">
-                        <CollapseDiagram />
-                      </div>
+              {!selected && (
+                <section className="border border-border-low bg-bg1 p-4 sm:p-6">
+                  <h2 className="text-lg font-semibold text-sand-1600 sm:text-xl">A few inputs instead of dozens of accounts</h2>
+                  <p className="mt-1 max-w-2xl text-sm leading-6 text-sand-1200">You give what only you know. The Flow Engine finds every other account, builds the transaction and simulates it.</p>
+                  <div className="mt-4 overflow-x-auto">
+                    <div className="min-w-[640px]">
+                      <CollapseDiagram />
                     </div>
-                    <p className="mt-3 text-sm text-sand-1200">Pick a flow from the list to see its inputs and run it.</p>
-                  </section>
-                </div>
-              </div>
-              <div className={cn('grid transition-[grid-template-rows] duration-500 ease-in-out', selected ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]')} aria-hidden={selected ? undefined : 'true'}>
-                <div className="overflow-hidden">
-                  <CollapseBar />
-                </div>
-              </div>
+                  </div>
+                  <p className="mt-3 flex items-center gap-2 text-sm text-sand-1200">
+                    <ArrowRight className="size-4 rotate-180 lg:inline" aria-hidden="true" />
+                    Pick a flow to run it.
+                  </p>
+                </section>
+              )}
 
               {isLoading ? (
                 <div className="space-y-4" aria-busy="true">
@@ -1035,7 +986,7 @@ export default function Flows(): JSX.Element {
                   <div className="h-24 animate-pulse bg-sand-100" />
                 </div>
               ) : selected ? (
-                <Studio flow={selected} />
+                <Studio key={selected.slug} flow={selected} />
               ) : flows.length === 0 ? (
                 <div className="border border-dashed border-border-low bg-sand-50 px-6 py-16 text-center">
                   <p className="font-semibold text-sand-1600">No published flows yet</p>

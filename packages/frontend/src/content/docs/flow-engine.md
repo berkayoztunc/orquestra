@@ -1,94 +1,64 @@
 ## What is a flow
 
-The Orquestra Flow Engine (OFE) turns a Solana program's IDL into a **flow** — a small, published,
-minimal-input recipe that resolves accounts, builds one or more instructions, and composes them into
-an unsigned transaction, without the caller ever touching raw account/arg encoding.
+A **flow** is a ready-made transaction recipe. You give it a few inputs, such as a wallet, a mint and an amount. The Flow Engine finds every other account, builds the instructions and simulates the result. You get an **unsigned** transaction back and sign it yourself.
 
-Orquestra's atomic APIs (`build_instruction`, `derive_pda`, `simulate_instruction`, …) already turn any
-IDL into low-level building blocks. The Flow Engine is the layer on top that chains those blocks into a
-graph and runs the graph for you — a flow like "Stake SOL with Marinade" exposes just a handful of
-inputs (`wallet`, `amount`) and resolves everything else — PDA derivation, ATA existence checks,
-instruction encoding, transaction composition — at request time, against live chain state.
+| Without a flow | With a flow |
+| --- | --- |
+| Find, derive and order every account (often 20+) | Give 3–5 inputs |
+| Encode the instruction arguments yourself | Plain values: addresses, numbers, true/false |
+| Hope the transaction works | It has already been simulated against the live chain |
 
-A flow is never signed and never custodies funds. It always ends in a composed, **unsigned** v0
-transaction plus a risk report — signing is entirely the caller's responsibility.
+Flows never sign and never hold funds. Browse and try them on [Flows](/flows).
 
 ## Connect
 
-The Flow Engine tools are part of the Orquestra MCP server. One connection gives you program discovery, transaction building, Squads proposals and the full flow lifecycle (find, run, author, test, publish):
+Flows are part of the Orquestra MCP server. One line connects them:
 
-```text
-https://api.orquestra.dev/mcp
+```bash
+claude mcp add --transport http orquestra https://api.orquestra.dev/mcp
 ```
 
-```json
-{
-  "mcpServers": {
-    "orquestra": { "type": "http", "url": "https://api.orquestra.dev/mcp" }
-  }
-}
+Other clients: [MCP Server](/docs/mcp).
+
+## Run a flow
+
+1. **`list_flows`**: find one by text, intent or protocol. Each result lists its inputs.
+2. **`estimate_flow`**: run it with your inputs. Returns the unsigned transaction(s), already simulated.
+3. Sign and send with your own wallet ([Sign & Send](/docs/sign-and-send)).
+
+The same run over REST:
+
+```bash
+curl -X POST https://api.orquestra.dev/flows/<slug>/estimate \
+  -H "Content-Type: application/json" \
+  -d '{ "inputs": { ... }, "network": "mainnet-beta" }'
 ```
 
-> Connected to `https://api.orquestra.dev/flow/mcp` before? That endpoint still works and serves the seven flow tools alone, but `/mcp` is the one to use. If you configure both, every flow tool shows up twice.
+## Build your own
 
-## Find and run an existing flow
+No flow for your case? Your agent can write one. The server never writes flows itself, it only checks and runs them.
 
-Always try this first — if a flow already covers what you need, you go straight to a transaction, no
-authoring required:
+| Step | Tool | What happens |
+| --- | --- | --- |
+| 1 | `get_flow_schema` | Returns the flow language and every building block, with an example |
+| 2 | (you) | Write the flow as JSON |
+| 3 | `validate_flow` | Checks the structure. Fast, no chain access |
+| 4 | `simulate_flow` | Runs it for real against the chain. Nothing is published |
+| 5 | `publish_flow` | Puts it in the catalog. Needs an ingest key, and only a flow that passed step 4 |
 
-- **`list_flows`** — search by free-text query, intent, or protocol. Called with no arguments, it lists
-  everything published. Returns each flow's full contract (inputs/outputs) directly.
-- **`get_flow_metadata`** — full contract for one flow by slug (usually not needed — `list_flows`
-  already returns it).
-- **`estimate_flow`** — actually runs a flow: resolves accounts, builds the real instruction(s), composes
-  and simulates. Returns the unsigned transaction(s), ready for a wallet/signer. No payment, no signing.
+Repeat steps 3 and 4 until the simulation passes.
 
-An empty `list_flows` result means nothing existing covers your case — move on to authoring.
+**How a flow is built.** A flow is a short chain of steps. The first steps look things up: PDAs, token accounts, on-chain state, quotes. Then a step builds each instruction from the program's IDL, and the last step puts them into one transaction. A step marked optional (`?`) is left out when it isn't needed, for example creating a token account that already exists.
 
-## Author a new flow
+## Transaction format
 
-No flow generation happens on the server — an LLM (or a person) writes the FDL document itself, using
-these tools to learn the grammar, validate, test, and publish it:
+Flows return a **v0** transaction by default. Pass `txVersion: "v1"` for larger transactions (up to 4096 bytes and 64 accounts, no lookup tables), or `"legacy"`.
 
-| Tool | What it does |
-| --- | --- |
-| `get_flow_schema` | Returns the full FDL grammar plus every node type's exact input/output shape and a worked example. Always call this first. |
-| `validate_flow` | Static compile only — schema shape, unknown node types, cycles, dangling references. No RPC, no DB, nothing published. |
-| `simulate_flow` | Compiles **and runs** a draft flow against real RPC — proves it actually works before publishing. |
-| `publish_flow` | Publishes a proven FDL document into the flow registry. Requires an ingest key — not open/anonymous. |
+## When something fails
 
-Typical loop: `get_flow_schema` → write the FDL → `validate_flow` → `simulate_flow` → fix → repeat →
-`publish_flow`.
-
-## Writing the FDL
-
-Every real flow ends with the same two-node tail:
-
-1. One or more `orquestra.build_instruction@1` nodes — the generic, IDL-driven instruction builder.
-   Works for **any** program in the catalog; there is no per-protocol node type.
-2. Exactly one `solana.compose_transaction@1` node, referencing every instruction produced above. Its
-   `transactions` output (an array — almost always length 1) is the flow's actual deliverable.
-
-Everything before that tail is resolver nodes — `resolve.pda@1`, `resolve.ata@1`,
-`resolve.pda_state@1`, `resolve.blockhash@1`, `resolve.constant@1`, `resolve.accounts_by_filter@1`,
-`resolve.quote@1` — turning the flow's minimal declared inputs into the full account set the
-instruction actually needs. A trailing `?` on a reference (e.g. `"$dstAta.createIx?"`) means "include
-this instruction only if it turned out to be needed" — the idiom for skipping an ATA-create when the
-account already exists.
-
-## Transaction version
-
-`solana.compose_transaction@1` produces a **v0** transaction by default. Leave `txVersion` unset unless you have a reason. To opt in, set `txVersion` (`legacy`, `v0` or `v1`) and optionally `txConfig` on the node, or pass `txVersion` to `estimate_flow` / `simulate_flow` for a run-level default. Precedence: node input, then run-level, then `v0`.
-
-`v1` allows 4096 bytes and 64 inline accounts but no address lookup tables. Lookup tables are skipped with a note, and a flow needing more than 64 accounts fails with a message to use `v0`. `txConfig` without `v1` is rejected.
-
-## Reading errors
-
-Every tool response is designed to be actionable without a human in the loop:
-
-- **Compile failed** — the FDL itself is structurally wrong. Fix the FDL, not the inputs.
-- **Run failed** — the FDL compiled, but a node failed against the given inputs. Names the failing
-  node and includes partial outputs from everything that ran before it.
-- **Not found** — no published flow with that slug. Call `list_flows` to see what exists.
-- **System error** — something broke on the server side, unrelated to your FDL or inputs. Retry, or
-  report it if it persists.
+| Message | Meaning | What to do |
+| --- | --- | --- |
+| Compile failed | The flow JSON is wrong | Fix the flow |
+| Run failed | A step failed with these inputs. The step is named | Check the inputs that step uses |
+| Not found | No published flow with that slug | Call `list_flows` |
+| System error | A server problem | Retry later |

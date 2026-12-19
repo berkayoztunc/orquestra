@@ -9,7 +9,10 @@ import { cn } from '@/ui/cn'
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-type Spec = { type: string; description?: string }
+type Spec = { type: string; description?: string; default?: unknown; optional?: boolean }
+
+/** An input the flow can run without: it declares a default or is marked optional. */
+const isOptional = (s: Spec): boolean => s.optional === true || s.default !== undefined
 type TxFormat = 'v0' | 'legacy' | 'v1'
 
 const BASE58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
@@ -47,10 +50,10 @@ const protocolLabel = (s: string): string =>
 /** Names repeat their protocol ("ORE: Claim SOL Rewards"); the list already groups by protocol. */
 const displayName = (f: FlowSummary): string => f.meta.name.replace(/^[^:]{1,24}:\s+/, '')
 
-function validate(type: string, raw: string): string | null {
+function validate(type: string, raw: string, optional = false): string | null {
   const v = raw.trim()
   if (type === 'bool') return null
-  if (!v) return 'Required'
+  if (!v) return optional ? null : 'Required'
   if (type === 'pubkey') return BASE58.test(v) ? null : 'Not a valid Solana address'
   if (isNumeric(type)) return /^\d+$/.test(v) || (type.startsWith('i') && /^-?\d+$/.test(v)) ? null : 'Whole number expected'
   if (isFloat(type)) return Number.isFinite(Number(v)) ? null : 'Number expected'
@@ -66,7 +69,12 @@ function coerce(type: string, raw: string): unknown {
 }
 
 function buildInputs(spec: Record<string, Spec>, values: Record<string, string>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(spec).map(([k, s]) => [k, coerce(s.type, values[k] ?? (s.type === 'bool' ? 'false' : ''))]))
+  return Object.fromEntries(
+    Object.entries(spec)
+      // An empty optional input is left out so the flow's own default applies.
+      .filter(([k, s]) => !(isOptional(s) && s.type !== 'bool' && !(values[k] ?? '').trim()))
+      .map(([k, s]) => [k, coerce(s.type, values[k] ?? (s.type === 'bool' ? String(s.default ?? false) : ''))]),
+  )
 }
 
 function mcpSnippet(flow: FlowSummary, inputs: Record<string, unknown>, network: string): string {
@@ -214,7 +222,10 @@ function Field({ name, spec, value, error, onChange }: { name: string; spec: Spe
     <div>
       <label htmlFor={id} className="mb-1 flex items-baseline justify-between gap-2">
         <span className="font-mono text-xs font-semibold text-sand-1600">{name}</span>
-        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-sand-1000">{spec.type}</span>
+        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-sand-1000">
+          {isOptional(spec) && spec.type !== 'bool' ? 'optional · ' : ''}
+          {spec.type}
+        </span>
       </label>
       {spec.type === 'bool' ? (
         <div role="radiogroup" aria-label={name} className="inline-flex h-10 border border-border-medium">
@@ -223,11 +234,11 @@ function Field({ name, spec, value, error, onChange }: { name: string; spec: Spe
               key={opt}
               type="button"
               role="radio"
-              aria-checked={(value || 'false') === opt}
+              aria-checked={(value || String(spec.default ?? false)) === opt}
               onClick={() => onChange(opt)}
               className={cn(
                 'min-w-16 px-4 font-mono text-xs transition-colors',
-                (value || 'false') === opt ? 'bg-sand-1600 text-bg1' : 'bg-bg1 text-sand-1200 hover:bg-sand-100',
+                (value || String(spec.default ?? false)) === opt ? 'bg-sand-1600 text-bg1' : 'bg-bg1 text-sand-1200 hover:bg-sand-100',
               )}
             >
               {opt}
@@ -242,7 +253,7 @@ function Field({ name, spec, value, error, onChange }: { name: string; spec: Spe
           inputMode={isNumeric(spec.type) || isFloat(spec.type) ? 'numeric' : 'text'}
           autoComplete="off"
           spellCheck={false}
-          placeholder={spec.type === 'pubkey' ? 'Solana address' : isNumeric(spec.type) ? '0' : ''}
+          placeholder={spec.default !== undefined ? `Default: ${String(spec.default)}` : spec.type === 'pubkey' ? 'Solana address' : isNumeric(spec.type) ? '0' : isOptional(spec) ? 'Optional' : ''}
           aria-invalid={error ? 'true' : undefined}
           className={cn('input h-10 w-full', spec.type === 'pubkey' && 'font-mono text-xs', error && 'border-red-500/60')}
         />
@@ -283,7 +294,7 @@ function Studio({ flow }: { flow: FlowSummary }): JSX.Element {
   async function run() {
     const next: Record<string, string> = {}
     for (const [name, spec] of entries) {
-      const err = validate(spec.type, values[name] ?? '')
+      const err = validate(spec.type, values[name] ?? '', isOptional(spec))
       if (err) next[name] = err
     }
     setErrors(next)

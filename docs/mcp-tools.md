@@ -217,14 +217,17 @@ Inputs:
 - `transaction` + `encoding` (`base58` default, or `base64`) - an unsigned legacy/v0/v1 tx built with the vault as authority, e.g. from `build_instruction` (lookup tables are resolved and reused); **or** `instructions` - `{ programId, keys, data(base64) }[]`
 - `lookupTableAddresses` - optional ALTs to compress the inner message
 - `ephemeralSigners` - optional, detected by default
-- `txVersion` - `auto` (default: v0 when it fits 1232 bytes, else v1 up to 4096), `v0` or `v1`
+- `txVersion` - `auto` (default: v0 when it fits 1232 bytes, else v1 up to 4096), `v0` or `v1`; `v0` keeps every member tx v0 (more of them when large)
+- `strategy` - `auto` (default: one tx when it fits, else the Squads transaction buffer), `single`, `buffer`
+- `strict` - fail instead of warn when the inner instructions fail as the vault
 - `vaultIndex` - default `0`
 - `memo`, `autoApprove` (needs Vote), `draft`
 - `network` / `rpcUrl`
 
-Returns one unsigned v0 transaction (base58 and base64), the proposal/transaction PDAs and
-index, the threshold, the inner preflight (run as the vault), the member transaction
-simulation, and warnings.
+Returns the unsigned member transaction(s) (base58 and base64): one, or for a large proposal
+(inner message up to 10,128 bytes) the ordered buffer create/extend… + create-from-buffer
+transactions to send in order. Also the proposal/transaction PDAs and index, the threshold,
+the inner preflight (run as the vault), each transaction's simulation, and warnings.
 
 ### `list_pda_accounts`
 

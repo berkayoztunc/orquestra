@@ -64,7 +64,9 @@ transaction to sign.
 | `draft` | Creates the proposal as Draft. Default `false`. |
 | `lookupTableAddresses` | Existing address lookup tables that compress the proposal. Tables used by `transaction` are added automatically. |
 | `ephemeralSigners` | Number of Squads ephemeral signers used. Detected automatically by default. |
-| `txVersion` | `auto` (default), `v0` or `v1`. `auto` uses v0 when the proposal fits 1232 bytes and Transaction v1 (4096 bytes) otherwise. |
+| `txVersion` | `auto` (default), `v0` or `v1`. `auto` uses v0 when the proposal fits 1232 bytes and Transaction v1 (4096 bytes) otherwise. `v0` keeps every transaction v0, so a large proposal is split into more of them. |
+| `strategy` | `auto` (default): one transaction when the proposal fits, otherwise the Squads transaction buffer across several. `single`: never split. `buffer`: always use the buffer. |
+| `strict` | `true` returns an error instead of a warning when the inner instructions fail as the vault. Default `false`. |
 | `network` / `rpcUrl` | Cluster or RPC override. Default `mainnet-beta`. |
 
 ## Option 2: Flows (no code)
@@ -97,6 +99,36 @@ estimate_flow({
 
 The result's `tx.transactions[0].unsignedTransactionBase58` is the transaction to sign. `proposal` holds the vault, proposal address, transaction index and the preflight results.
 
+### Propose any transaction: `squads-create-proposal`
+
+**`squads-create-proposal`** is the general version. Give it any unsigned transaction built with the vault as authority, whether it comes from `build_instruction`, another flow or any other tool. The flow does the rest: it decodes the transaction, runs every check below, creates the vault transaction and proposal, and returns the member transactions in order.
+
+```json
+{
+  "slug": "squads-create-proposal",
+  "inputs": {
+    "multisig": "BzDigxXFwafDA9HUd2JCM7PbG7Ha9v5xKqh6urTrKMSc",
+    "member": "<member wallet>",
+    "transaction": "<unsigned base58 transaction, vault as authority>",
+    "memo": "Q1 vendor payment",
+    "autoApprove": true
+  }
+}
+```
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `multisig`, `member` | — | Squads v4 multisig and the proposing member (Initiate permission). |
+| `transaction` | — | Unsigned legacy, v0 or v1 transaction. Its lookup tables are reused. |
+| `encoding` | `base58` | `base58` or `base64`. |
+| `memo` | `Proposed via Orquestra` | Shown in Squads. |
+| `autoApprove` | `false` | Also casts the member's vote. |
+| `strict` | `true` | Stops the run if the instructions would fail as the vault right now. |
+| `vaultIndex` | `0` | Vault index. |
+| `maxTxVersion` | `v0` | `v0` works in every wallet. `v1` packs large proposals into fewer 4096-byte transactions, but the wallet must support Transaction v1. |
+
+`tx.transactions` is the list to sign. Usually there's one. For a large proposal there are several, and `proposal.transactionCount` says how many: sign each one with the member wallet and send them **in order**, waiting for each to confirm. See [Large proposals](#size-and-advanced-options).
+
 ### Making any flow propose through Squads
 
 Three changes turn a regular flow into a Squads proposal flow:
@@ -118,14 +150,17 @@ Three changes turn a regular flow into a Squads proposal flow:
        "instructions": ["$ix.instruction"], "memo": "$inputs.memo" } },
    { "id": "tx", "type": "solana.compose_transaction@1", "in": {
        "feePayer": "$inputs.member", "instructions": "$proposal.instructions",
-       "txVersion": "$proposal.recommendedTxVersion", "encoding": "base58" } }
+       "txVersion": "$proposal.recommendedTxVersion", "txConfig": "$proposal.recommendedTxConfig",
+       "encoding": "base58" } }
    ```
+
+   `recommendedTxConfig` is `null` except for large v1 proposals, where it asks for the larger heap Squads needs.
 
 `solana.compose_transaction@1` takes `encoding: "base58"` and then adds `unsignedTransactionBase58` next to the base64 `unsignedTransaction`. This works in every flow, not only Squads ones.
 
 ## Signing the result
 
-The member transaction is an ordinary unsigned transaction with a single signer, the member. It's v0 for normal proposals and Transaction v1 for big ones. Sign it the same way as any Orquestra transaction (see [Sign & Send](/docs/sign-and-send)): decode it, refresh the blockhash if it's older than about a minute, sign and send. When it confirms, the proposal appears in the Squads app under the multisig's transactions, ready for the other members.
+Each member transaction is an ordinary unsigned transaction with a single signer, the member. It's v0 for normal proposals and Transaction v1 for big ones when v1 is allowed. When there are several, send them in the order given and wait for each one to confirm before sending the next. Sign it the same way as any Orquestra transaction (see [Sign & Send](/docs/sign-and-send)): decode it, refresh the blockhash if it's older than about a minute, sign and send. When it confirms, the proposal appears in the Squads app under the multisig's transactions, ready for the other members.
 
 ## Checks Orquestra runs
 
@@ -134,18 +169,21 @@ Before returning the transaction, Orquestra:
 - confirms the address is a **Squads v4 multisig** account. Passing the vault instead is a common mistake and returns a clear error.
 - confirms the member exists and has **Initiate** permission, plus **Vote** when `autoApprove` is on.
 - refuses inner instructions that need a signer other than the vault. The usual cause is building with your own wallet as authority, and the error says which key.
-- **preflights the inner instructions as the vault** against current chain state. A failure doesn't block the proposal but comes back as a warning, because a proposal that can't execute is usually a mistake.
-- **simulates the member transaction**, which runs the real Squads `VaultTransactionCreate` / `ProposalCreate` / `ProposalApprove` logic.
+- **preflights the inner instructions as the vault** against current chain state. By default a failure comes back as a warning, because a proposal that can't execute is usually a mistake. With `strict` (the default in `squads-create-proposal`) it stops instead and shows the program logs.
+- **simulates the member transaction**, which runs the real Squads `VaultTransactionCreate` / `ProposalCreate` / `ProposalApprove` logic. For a multi-transaction proposal, only the first can be simulated up front, because the later ones depend on the earlier ones landing.
+- picks a **free transaction-buffer slot** for the member when a buffer is needed.
 - uses the multisig's **next transaction index**. If another proposal lands first, the transaction fails cleanly; rebuild it and sign again.
 
 ## Size and advanced options
 
-- **Big proposals.** Nearly all of the member transaction is the stored inner message. Up to 1232 bytes it's a v0 transaction. Above that Orquestra switches to **Transaction v1** (SIMD-0385, 4096 bytes), so a proposal can carry about 3.5 KB of instructions. The signing wallet must support v1. Sign it from base58 or base64, but send it with base64, because RPC providers cap base58 at 1232 bytes.
+- **Big proposals.** Nearly all of the member transaction is the stored inner message. Up to 1232 bytes it's one v0 transaction. Above that, with v1 allowed, it's one **Transaction v1** (SIMD-0385, 4096 bytes). Sign v1 from base58 or base64, but send it with base64, because RPC providers cap base58 at 1232 bytes.
+- **Large proposals (transaction buffer).** When the proposal doesn't fit one transaction, Orquestra uses the Squads **transaction buffer**: the first transaction creates a buffer holding part of the inner message, the next ones extend it, and the last one creates the vault transaction from the buffer and opens the proposal. The buffer commits to the message's size and SHA-256 hash, so the proposal can only be created from exactly the instructions you reviewed, and the buffer account is closed again in the last step. The inner message can be up to 10,128 bytes: about 9 v0 transactions or 3 v1 transactions at the top end. Send them in order. If one fails midway, rebuild. The half-filled buffer stays in place until it's closed, and Orquestra picks the next free slot.
 - **Lookup tables.** Pass `lookupTableAddresses`, or build the source transaction with lookup tables, to store accounts as table indexes. This shrinks the proposal and also the **execute** transaction. The execute transaction only carries accounts, never instruction data, so lookup tables are what matter for proposals that touch many accounts.
 - **Ephemeral signers.** Some instructions need a fresh keypair to sign, for example creating a new account. Inside Squads that role goes to an *ephemeral signer*, a PDA the Squads program signs for at execution. `get_squads_multisig({ multisig, ephemeralSigners: n })` lists the addresses for the next proposal. Build with them, and `propose_to_squads` detects them automatically. They're tied to the transaction index, so if another proposal lands first, rebuild.
 
 ## Limits
 
 - **Squads v4 only.** v3 and the Squads Smart Account program aren't supported.
-- **One member transaction**: 4096 bytes with Transaction v1. Bigger proposals need lookup tables or splitting. Orquestra's size limits follow the network, so larger packets will apply here too once they're live on mainnet.
+- **Inner message**: up to 10,128 bytes, the Squads transaction-buffer maximum. Beyond that, use lookup tables or split the work into several proposals. The vault also has to be able to **execute** the result: the execute transaction carries every account of the inner instructions, so very account-heavy proposals need lookup tables.
+- Orquestra's size limits follow the network, so larger packets will apply here too once they're live on mainnet.
 - Orquestra only **creates** proposals. Voting by the other members and execution happen in Squads or any v4 client.

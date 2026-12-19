@@ -372,7 +372,12 @@ const proposeToSquadsSchema = {
   txVersion: z
     .enum(['auto', 'v0', 'v1'])
     .optional()
-    .describe('Member transaction format. auto (default): v0 when it fits 1232 bytes, else Transaction v1 (4096 bytes; the wallet must support v1).'),
+    .describe('Member transaction format. auto (default): v0 when it fits 1232 bytes, else Transaction v1 (4096 bytes; the wallet must support v1). "v0" keeps every transaction v0 — a large proposal then uses more of them.'),
+  strategy: z
+    .enum(['auto', 'single', 'buffer'])
+    .optional()
+    .describe('auto (default): one transaction when it fits, else the Squads transaction buffer over several. single: never split. buffer: always use the buffer.'),
+  strict: z.boolean().optional().describe('Fail instead of warn when the inner instructions fail simulation as the vault. Default false.'),
   ...squadsNetworkFields,
 }
 
@@ -1444,14 +1449,15 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
 
   server.tool(
     'propose_to_squads',
-    'Turn instructions into a Squads v4 multisig PROPOSAL instead of executing them. Pass the unsigned transaction from ' +
-    'build_instruction (built with the multisig VAULT as authority — see get_squads_multisig) or raw instructions. ' +
-    'Returns ONE unsigned transaction (base58 + base64) that the `member` wallet signs: it creates the vault transaction ' +
-    'and opens the proposal (optionally with the member\'s approval). Nothing moves until the multisig threshold approves ' +
-    'and someone executes it in Squads. Checks membership/permissions, preflights the inner instructions as the vault, ' +
-    'and simulates the member transaction. Address lookup tables and extra (ephemeral) signers are not supported.',
+    'Turn instructions into a Squads v4 multisig PROPOSAL (vault transaction + proposal) instead of executing them. Pass ' +
+    'the unsigned transaction from build_instruction (built with the multisig VAULT as authority — see get_squads_multisig) ' +
+    'or raw instructions. Returns the unsigned member transaction(s), base58 + base64, that the `member` wallet signs: ' +
+    'normally ONE; a large proposal goes through the Squads transaction buffer and returns several to send IN ORDER ' +
+    '(inner message up to 10,128 bytes). Nothing moves until the multisig threshold approves and someone executes it in ' +
+    'Squads. Checks membership/permissions and inner signers, preflights the inner instructions as the vault, and ' +
+    'simulates the member transaction. Supports lookup tables, Squads ephemeral signers and Transaction v1.',
     proposeToSquadsSchema,
-    async ({ multisig, member, transaction, encoding, instructions, vaultIndex, memo, autoApprove, draft, lookupTableAddresses, ephemeralSigners, txVersion, network, rpcUrl }) => {
+    async ({ multisig, member, transaction, encoding, instructions, vaultIndex, memo, autoApprove, draft, lookupTableAddresses, ephemeralSigners, txVersion, strategy, strict, network, rpcUrl }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.propose_to_squads })
         if (!transaction === !instructions) {
@@ -1459,61 +1465,72 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         }
         const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
         const txV1Disabled = isTxV1Disabled(env)
+        if (txVersion === 'v1' && txV1Disabled) {
+          return { isError: true, content: [{ type: 'text', text: 'Error: Transaction v1 is disabled on this server — use txVersion "auto" or "v0".' }] }
+        }
         const decoded = transaction ? await decodeUnsignedTransaction(transaction, encoding ?? 'base58', resolvedRpc) : undefined
         const inner = decoded ? decoded.instructions : instructions!
 
         const proposal = await proposeToSquads({
           multisig, creator: member, instructions: inner, vaultIndex, memo, autoApprove, draft, ephemeralSigners, txV1Disabled,
           lookupTableAddresses: [...(lookupTableAddresses ?? []), ...(decoded?.lookupTableAddresses ?? [])],
+          // txVersion caps the packet size: "v0" keeps every member transaction v0 (more of them when large).
+          maxTxVersion: txVersion === 'v0' ? 'v0' : 'v1',
+          strategy: strategy ?? 'auto',
+          failOnInnerSimulation: strict === true,
           rpcUrl: resolvedRpc,
         })
-        const wireVersion = !txVersion || txVersion === 'auto' ? proposal.recommendedTxVersion : txVersion
-        if (wireVersion === 'v1' && txV1Disabled) {
-          return { isError: true, content: [{ type: 'text', text: `Error: the proposal needs Transaction v1 (~${proposal.memberTransactionBytes} bytes) but v1 is disabled on this server. Pass lookupTableAddresses or split the instructions.` }] }
-        }
         const composed = await composeTransaction({
           feePayer: member,
           instructions: proposal.instructions,
           rpcUrl: resolvedRpc,
-          txVersion: wireVersion,
+          txVersion: proposal.recommendedTxVersion,
+          ...(proposal.recommendedTxConfig ? { txConfig: proposal.recommendedTxConfig } : {}),
           txV1Disabled,
           encoding: 'base58',
         })
-        if (composed.transactions.length !== 1) {
+        const txs = composed.transactions
+        if (proposal.strategy === 'single' && txs.length !== 1) {
           return {
             isError: true,
-            content: [{ type: 'text', text: `Error: the proposal does not fit in one ${wireVersion} transaction (~${proposal.memberTransactionBytes} bytes, ${proposal.innerMessageBytes}-byte inner message). ${wireVersion === 'v0' ? 'Use txVersion "v1" (4096 bytes), ' : ''}pass lookupTableAddresses, or split the instructions into smaller proposals.` }],
+            content: [{ type: 'text', text: `Error: the proposal does not fit in one ${proposal.recommendedTxVersion} transaction (~${proposal.memberTransactionBytes} bytes). Use strategy "auto" or "buffer", or pass lookupTableAddresses.` }],
           }
         }
-        const tx = composed.transactions[0]
-        const wireBytes = Math.round((tx.unsignedTransaction.length * 3) / 4)
         const inner_ = proposal.innerSimulation
+        const multi = txs.length > 1
         const lines = [
           `**Squads proposal #${proposal.transactionIndex}** for multisig \`${multisig}\` (${cluster})`,
           '',
           `Vault ${proposal.vaultIndex}: \`${proposal.vault}\``,
           `Proposal: \`${proposal.proposalPda}\` — vault transaction \`${proposal.transactionPda}\``,
-          `Approvals needed: ${proposal.threshold}${autoApprove ? ' (this transaction casts 1)' : ''} · time lock ${proposal.timeLock}s`,
+          `Approvals needed: ${proposal.threshold}${autoApprove ? ' (this run casts 1)' : ''} · time lock ${proposal.timeLock}s`,
           `Inner: ${proposal.innerInstructionCount} instruction(s), ${proposal.innerMessageBytes} bytes${proposal.lookupTableAddresses.length ? ` (${proposal.lookupTableAddresses.length} lookup table(s))` : ''}${proposal.ephemeralSigners.length ? `, ${proposal.ephemeralSigners.length} ephemeral signer(s)` : ''}`,
-          `Member transaction: ${tx.wireFormat}, ~${wireBytes} bytes`,
+          `Route: ${proposal.strategy === 'buffer' ? `transaction buffer \`${proposal.buffer?.address}\` (${proposal.buffer?.chunks} chunk(s))` : 'single transaction'} — ${txs.length} member transaction(s), ${txs[0]?.wireFormat}`,
           `Inner preflight as vault: ${inner_ ? (inner_.success ? `✅ success${inner_.computeUnits != null ? ` (${inner_.computeUnits} CU)` : ''}` : `❌ ${JSON.stringify(inner_.err)}`) : 'skipped'}`,
-          `Member transaction simulation: ${tx.simulation ? (tx.simulation.success ? '✅ success' : `❌ ${JSON.stringify(tx.simulation.err)}`) : 'skipped'}`,
           ...(proposal.warnings.length ? ['', '**Warnings:**', ...proposal.warnings.map((w) => `  - ${w}`)] : []),
           '',
-          `**Unsigned transaction — sign with \`${member}\`** (${tx.wireFormat})`,
-          ...(tx.wireFormat === 'v1' ? ['Transaction v1: the signing wallet must support v1. Send it with encoding base64 — RPC providers cap base58 at 1232 bytes.'] : []),
-          '',
-          'base58:',
-          '```',
-          tx.unsignedTransactionBase58 ?? '',
-          '```',
-          'base64:',
-          '```',
-          tx.unsignedTransaction,
-          '```',
-          '',
-          'After it lands, the proposal shows up in the Squads app for the other members to approve and execute.',
+          multi
+            ? `**${txs.length} unsigned transactions — sign each with \`${member}\` and send them IN ORDER, waiting for each to confirm.**`
+            : `**Unsigned transaction — sign with \`${member}\`**`,
+          ...(txs[0]?.wireFormat === 'v1' ? ['Transaction v1: the signing wallet must support v1. Send with encoding base64 — RPC providers cap base58 at 1232 bytes.'] : []),
         ]
+        txs.forEach((tx, i) => {
+          const bytes = Math.round((tx.unsignedTransaction.length * 3) / 4)
+          const sim = tx.simulation
+            ? tx.simulation.success
+              ? '✅ simulation success'
+              : i > 0
+                ? '⏳ simulation needs the earlier transactions to land first (expected)'
+                : `❌ simulation ${JSON.stringify(tx.simulation.err)}`
+            : 'simulation skipped'
+          lines.push(
+            '',
+            `### ${multi ? `${i + 1}/${txs.length} — ` : ''}${tx.wireFormat}, ~${bytes} bytes · ${sim}`,
+            'base58:', '```', tx.unsignedTransactionBase58 ?? '', '```',
+            'base64:', '```', tx.unsignedTransaction, '```',
+          )
+        })
+        lines.push('', 'After the last one lands, the proposal shows up in the Squads app for the other members to approve and execute.')
         if (inner_ && !inner_.success && inner_.logs.length) {
           lines.push('', '**Inner preflight logs:**', ...inner_.logs.slice(-15).map((l) => `  ${l}`))
         }

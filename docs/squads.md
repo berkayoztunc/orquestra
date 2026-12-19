@@ -18,6 +18,7 @@ The user guide is the site page `/docs/squads`
 | Flow node `squads.propose@1` | `flow-engine/nodes/squads-propose.ts` | Output `instructions` go into `solana.compose_transaction@1` with `feePayer` = member. |
 | `compose_transaction` `encoding: 'base58'` | `services/tx-builder.ts` | Adds `unsignedTransactionBase58`. `unsignedTransaction` stays base64. |
 | Flow `squads-sol-transfer` | `docs/protocols/squads/flows/` | Proposes a SOL transfer from vault 0. |
+| Flow `squads-create-proposal` | `docs/protocols/squads/flows/` | Any unsigned tx (vault as authority) → vault transaction + proposal, multi-tx via the buffer. Strict by default. |
 
 ## Service: `packages/worker/src/services/squads.ts`
 
@@ -77,16 +78,42 @@ The user guide is the site page `/docs/squads`
 - **Input decode:** `decodeUnsignedTransaction` uses the kit decoders for legacy, v0 and v1
   (v1 `instructionHeaders`/`instructionPayloads`), and resolves lookup-table accounts.
   Roles are message-wide, so the fee payer reads back as writable everywhere.
+- **Transaction buffer** (`strategy: auto|single|buffer`): when the single member tx
+  doesn't fit the packet limit (v0 1232, v1 4096−96 margin), the message (≤ 10,128 bytes,
+  `MAX_BUFFER_SIZE`) is chunked into `transaction_buffer_create` (args: bufferIndex,
+  vaultIndex, sha256(message), size, chunk) + `transaction_buffer_extend`… and then
+  `vault_transaction_create_from_buffer` (its `transaction_message` arg must be
+  `[0,0,0,0,0,0]`; it closes the buffer to the creator) + proposal ix(s). Buffer PDA
+  `["multisig", multisig, "transaction_buffer", creator, u8]`; a free index is found by
+  probing 16 slots with `getMultipleAccountsInfo`. Chunk sizes shrink by 1 byte per extend
+  so repetitive data never produces two identical txs ("already processed").
+  `transactionCount` replays compose's greedy packing (v0 sizes are exact).
+- **Heap:** the Squads ix that materializes the message clones and deserializes it, and the
+  32 KiB default heap fails at ~8 KB (`ProgramFailedToComplete`, seen on the fork). Over
+  2 KB inner: v0 gets a `RequestHeapFrame(256 KiB)` ix in the create/from-buffer tx (placed
+  by simulating the packing so it is in that tx and never twice in one tx); v1 gets
+  `recommendedTxConfig: { heapSize }` for compose `txConfig`.
+- **Strict:** `failOnInnerSimulation` turns the inner preflight failure into an error
+  (logs tail included). The generic flow defaults `strict` to true.
 - **Execution:** the execute transaction carries the inner *accounts*, not the data. Large
   data does not affect it, but many accounts do, and lookup tables are the fix for that.
 
 Mainnet dry run on 2026-12-19: a 2,560-byte v1 member transaction with about 2.2 KB of
 inner instructions simulated successfully, and the inner preflight passed as v1.
 
+Local mainnet fork (surfpool 1.7, throwaway keys, the deployed Squads program), 2026-12-19:
+create a 2-of-2 multisig → propose through Orquestra → second member approves → execute.
+Passed for ~2.9 KB inner as v0 (buffer, 4 txs) and v1 (single, 3.2 KB); ~8 KB inner as v0
+(buffer, 9 txs) and v1 (buffer, 3 txs); and the `squads-create-proposal` flow from a legacy
+source tx (buffer, 2 v0 txs). Execution moved the lamports and ran every memo.
+
 ## Limits
 
 - Squads v4 only.
-- One member transaction, at most 4096 bytes with v1.
+- Inner message at most 10,128 bytes (buffer max). Multi-tx proposals: only the first
+  member tx can be simulated up front; later ones depend on earlier ones landing. A
+  half-sent buffer stays open (rent with the member) until closed; the next build picks
+  another slot.
 - `transactionIndex` (and the ephemeral signers) are read at build time. A concurrent
   proposal makes the member transaction fail cleanly, and rebuilding fixes it.
 

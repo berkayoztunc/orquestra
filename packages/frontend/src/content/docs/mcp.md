@@ -117,7 +117,7 @@ These tools are read-oriented plus transaction building, live account fetching, 
 | `simulate_instruction` | Accepts the same optional `txVersion`/`txConfig`. Preflight an instruction against the RPC without signing. Returns success/failure, compute units, and a decoded Anchor error name when a custom program error is hit. Use before signing to catch mistakes early. |
 | `simulate_transaction` | Preflight a full transaction against the RPC without signing, for cases involving multiple instructions. |
 | `get_squads_multisig` | Read a Squads v4 multisig: members and permissions, threshold, time lock, next transaction index, vault address and balance. |
-| `propose_to_squads` | Wrap a built transaction (vault as authority) into a Squads v4 proposal; returns one unsigned base58/base64 transaction for a member to sign. See [Squads Proposals](/docs/squads). |
+| `propose_to_squads` | Wrap a built transaction (vault as authority) into a Squads v4 proposal; returns the unsigned base58/base64 transaction(s) for a member to sign: one, or several in order for a large proposal (Squads transaction buffer). See [Squads Proposals](/docs/squads). |
 
 ## Manual-IDL programs (secure)
 

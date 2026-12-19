@@ -218,27 +218,35 @@ export const NODE_CATALOG: NodeCatalogEntry[] = [
     key: 'squads.propose@1',
     summary:
       'Wraps instructions into a Squads v4 multisig PROPOSAL instead of executing them directly. The inner ' +
-      'instructions must be built with the multisig VAULT PDA as their signer/authority/payer — derive it with ' +
+      'instructions must use the multisig VAULT PDA as their signer/authority/payer — derive it with ' +
       'resolve.pda@1 (program SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf, seeds ["multisig", {kind:"pubkey", ' +
-      'value: multisig}, "vault", {kind:"u8", value:"0"}]). Reads the multisig account (checks the creator is a ' +
-      'member with Initiate permission, picks the next transaction index) and by default simulates the inner ' +
-      'instructions as the vault. Output `instructions` = [vault_transaction_create, proposal_create, ' +
-      '(proposal_approve if autoApprove)] — pass them to solana.compose_transaction@1 with feePayer = creator ' +
-      'AND txVersion = $<id>.recommendedTxVersion (v0 up to 1232 bytes, else Transaction v1 up to 4096), so ' +
-      'large proposals fit automatically. The creator (a multisig member) signs; nothing moves until the multisig ' +
-      'threshold approves and the proposal is executed in Squads. RPC read. Inner signers may be the vault or the ' +
-      'proposal\'s Squads ephemeral signers (auto-detected); lookupTableAddresses compress the inner message.',
+      'value: multisig}, "vault", {kind:"u8", value:"0"}]) — OR pass `transaction`: an unsigned legacy/v0/v1 tx ' +
+      'already built that way (e.g. a flow input), which is decoded here (lookup tables resolved). Checks the ' +
+      'creator is a member with Initiate (and Vote for autoApprove), that every inner signer is the vault or one ' +
+      'of the proposal\'s ephemeral signers, and simulates the inner instructions as the vault ' +
+      '(failOnInnerSimulation: true makes a failure abort the run). Output `instructions` → ' +
+      'solana.compose_transaction@1 with feePayer = creator, txVersion = $<id>.recommendedTxVersion AND txConfig = $<id>.recommendedTxConfig. Small ' +
+      'proposals: ONE transaction [vault_transaction_create, proposal_create, (proposal_approve)]. Over the packet ' +
+      'limit (strategy auto): the Squads transaction-buffer route — [buffer_create, buffer_extend…, ' +
+      'vault_transaction_create_from_buffer, proposal_create, (approve)] — inner message up to 10,128 bytes; compose ' +
+      'packs them into `transactionCount` transactions that must be signed and sent IN ORDER. Nothing moves until ' +
+      'the multisig threshold approves and the proposal is executed in Squads. RPC read.',
     input:
       '{ multisig: pubkey (the multisig account, NOT the vault), creator: pubkey (member wallet; signs + pays ' +
-      'rent), instructions: FlowInstruction[] (bare $refs, `?` allowed), vaultIndex?: u8 (default 0), memo?: ' +
-      'string, autoApprove?: boolean (default false; creator also casts its approval, needs Vote permission), ' +
-      'draft?: boolean (default false), simulateInner?: boolean (default true), lookupTableAddresses?: pubkey[] ' +
-      '(existing ALTs to compress the inner message), ephemeralSigners?: u8 (default: detected) }',
+      'rent), instructions?: FlowInstruction[] (bare $refs, `?` allowed) | transaction?: string (unsigned tx, ' +
+      'exactly one of the two), encoding?: \'base58\' | \'base64\' (for transaction; default base58), vaultIndex?: u8 ' +
+      '(default 0), memo?: string, autoApprove?: boolean (default false; needs Vote permission), draft?: boolean ' +
+      '(default false), simulateInner?: boolean (default true), failOnInnerSimulation?: boolean (default false), ' +
+      'lookupTableAddresses?: pubkey[] (existing ALTs to compress the inner message), ephemeralSigners?: u8 ' +
+      '(default: detected), maxTxVersion?: \'v0\' | \'v1\' (default v1), strategy?: \'auto\' | \'single\' | \'buffer\' ' +
+      '(default auto) }',
     output:
-      '{ instructions: FlowInstruction[], multisig, vault, vaultIndex, transactionIndex: string, transactionPda, ' +
-      'proposalPda, ephemeralSigners: pubkey[], lookupTableAddresses: pubkey[], threshold, timeLock, memberCount, ' +
-      'creatorPermissions: { initiate, vote, execute }, innerInstructionCount, innerMessageBytes, memberTransactionBytes, ' +
-      'recommendedTxVersion: \'v0\' | \'v1\', innerSimulation?: { success, err, logs, computeUnits }, warnings: string[] }',
+      '{ instructions: FlowInstruction[], strategy: \'single\' | \'buffer\', transactionCount: number, ' +
+      'recommendedTxVersion: \'v0\' | \'v1\', recommendedTxConfig: { heapSize } | null (pass to compose txConfig), buffer?: { address, index, chunks }, multisig, vault, vaultIndex, ' +
+      'transactionIndex: string, transactionPda, proposalPda, ephemeralSigners: pubkey[], lookupTableAddresses: ' +
+      'pubkey[], threshold, timeLock, memberCount, creatorPermissions: { initiate, vote, execute }, ' +
+      'innerInstructionCount, innerMessageBytes, memberTransactionBytes, innerSimulation?: { success, err, logs, ' +
+      'computeUnits }, sourceTransactionVersion?: string, warnings: string[] }',
     example: {
       multisig: '$inputs.multisig',
       creator: '$inputs.member',

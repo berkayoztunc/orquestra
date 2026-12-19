@@ -81,13 +81,21 @@ afterEach(() => {
 function mockRpc(accountData: Buffer | null, opts: { owner?: string; simulationErr?: unknown } = {}) {
   const calls: string[] = []
   globalThis.fetch = (async (_url: string, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as { method: string }
+    const body = JSON.parse(String(init?.body)) as { method: string; id: unknown }
     calls.push(body.method)
     if (body.method === 'getAccountInfo') {
       const value = accountData
         ? { data: [accountData.toString('base64'), 'base64'], executable: false, lamports: 1, owner: opts.owner ?? SQUADS_V4_PROGRAM_ID, rentEpoch: 0 }
         : null
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { context: { slot: 1 }, value } }))
+    }
+    if (body.method === 'getMultipleAccounts') {
+      // Every transaction-buffer slot is free.
+      const n = (body as unknown as { params: [string[]] }).params[0].length
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: 1 }, value: Array(n).fill(null) } }))
+    }
+    if (body.method === 'getLatestBlockhash') {
+      return new Response(JSON.stringify({ jsonrpc: '2.0', id: body.id, result: { context: { slot: 1 }, value: { blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 100 } } }))
     }
     if (body.method === 'simulateTransaction') {
       return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value: { err: opts.simulationErr ?? null, logs: ['ok'], unitsConsumed: 450 } } }))
@@ -371,5 +379,101 @@ describe('squads.propose@1 flow node', () => {
     const b58 = tx.transactions[0].unsignedTransactionBase58
     expect(typeof b58).toBe('string')
     expect(Buffer.from(bs58.decode(b58!)).toString('base64')).toBe(tx.transactions[0].unsignedTransaction)
+  })
+})
+
+// Discriminators from the Squads v4 IDL (verified end to end against the deployed program
+// on a local mainnet fork: buffer create/extend → create_from_buffer → approve → execute).
+const DISC = {
+  bufferCreate: [245, 201, 113, 108, 37, 63, 29, 89],
+  bufferExtend: [230, 157, 67, 56, 5, 238, 245, 146],
+  fromBuffer: [222, 54, 149, 68, 87, 246, 48, 231],
+  proposalCreate: [220, 60, 73, 224, 30, 108, 79, 159],
+}
+const disc = (ix: FlowInstruction) => [...Buffer.from(ix.data, 'base64').subarray(0, 8)]
+const memoIx = (bytes: number, fill = 7): FlowInstruction => ({ programId: INNER[1].programId, keys: INNER[1].keys, data: Buffer.alloc(bytes, fill).toString('base64') })
+
+describe('squads: transaction buffer route', () => {
+  const account = multisigAccountData({ threshold: 2, transactionIndex: 6n, members: [[CREATOR, 7]] })
+
+  test('a proposal over the packet limit is split into buffer create/extend + create_from_buffer', async () => {
+    mockRpc(account)
+    const inner = [INNER[0], memoIx(1500), memoIx(1500)]
+    const p = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: inner, rpcUrl: RPC, simulateInner: false, maxTxVersion: 'v0' })
+    expect(p.strategy).toBe('buffer')
+    expect(p.recommendedTxVersion).toBe('v0')
+    expect(p.buffer?.index).toBe(0)
+
+    const sq = p.instructions.filter((ix) => ix.programId === SQUADS_V4_PROGRAM_ID)
+    expect(disc(sq[0])).toEqual(DISC.bufferCreate)
+    const extends_ = sq.filter((ix) => disc(ix).join() === DISC.bufferExtend.join())
+    expect(extends_.length).toBe(p.buffer!.chunks - 1)
+    expect(sq.map(disc).findIndex((d) => d.join() === DISC.fromBuffer.join())).toBe(p.buffer!.chunks)
+    expect(disc(sq[p.buffer!.chunks + 1])).toEqual(DISC.proposalCreate)
+
+    // The chunks reassemble the exact inner message, the create ix commits to its size and sha256.
+    const vault = getSquadsVaultPda(MULTISIG, 0)
+    const message = encodeSquadsTransactionMessage(vault, inner)
+    const createData = Buffer.from(sq[0].data, 'base64')
+    const hash = createData.subarray(10, 42)
+    expect(createData.readUInt16LE(42)).toBe(message.length)
+    expect(Buffer.from(await crypto.subtle.digest('SHA-256', Uint8Array.from(message)))).toEqual(Buffer.from(hash))
+    const chunk = (data: Buffer, offset: number) => data.subarray(offset + 4, offset + 4 + data.readUInt32LE(offset))
+    const parts = [chunk(createData, 44), ...extends_.map((ix) => chunk(Buffer.from(ix.data, 'base64'), 8))]
+    expect(Buffer.concat(parts)).toEqual(Buffer.from(message))
+    // Extend chunks get strictly shorter, so repetitive data never yields two identical transactions.
+    for (let i = 2; i < parts.length - 1; i++) expect(parts[i].length).toBeLessThan(parts[i - 1].length)
+    // Over 2 KB inner message → a heap request rides along in v0.
+    expect(p.instructions.some((ix) => ix.programId === 'ComputeBudget111111111111111111111111111111')).toBe(true)
+    expect(p.recommendedTxConfig).toBeNull()
+  })
+
+  test('strategy "single" refuses a proposal that needs the buffer', async () => {
+    mockRpc(account)
+    await expect(
+      proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: [memoIx(1500), memoIx(1500)], rpcUrl: RPC, simulateInner: false, maxTxVersion: 'v0', strategy: 'single' }),
+    ).rejects.toThrow()
+  })
+
+  test('v1 packs a large proposal into fewer transactions and asks for a bigger heap via txConfig', async () => {
+    mockRpc(account)
+    const p = await proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: [memoIx(3000), memoIx(3000)], rpcUrl: RPC, simulateInner: false })
+    expect(p.strategy).toBe('buffer')
+    expect(p.recommendedTxVersion).toBe('v1')
+    expect(p.recommendedTxConfig).toEqual({ heapSize: 256 * 1024 })
+    expect(p.transactionCount).toBeLessThanOrEqual(3)
+  })
+
+  test('failOnInnerSimulation turns a failing inner preflight into an error', async () => {
+    mockRpc(account, { simulationErr: { InstructionError: [0, { Custom: 1 }] } })
+    await expect(
+      proposeToSquads({ multisig: MULTISIG, creator: CREATOR, instructions: INNER, rpcUrl: RPC, failOnInnerSimulation: true }),
+    ).rejects.toThrow(/inner simulation failed/)
+  })
+
+  test('the squads-create-proposal flow turns a raw transaction into ordered member transactions', async () => {
+    const doc = (await import('../../../docs/protocols/squads/flows/squads-create-proposal.json')).default as unknown as FlowDocument
+    const compiled = await compile(doc)
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.errors))
+    const vault = new PublicKey(getSquadsVaultPda(MULTISIG, 0))
+    const source = new Transaction({ feePayer: vault, recentBlockhash: PublicKey.default.toBase58() })
+    source.add(SystemProgram.transfer({ fromPubkey: vault, toPubkey: new PublicKey(RECIPIENT), lamports: 5 }))
+    source.add({ programId: new PublicKey(INNER[1].programId), keys: [{ pubkey: vault, isSigner: true, isWritable: false }], data: Buffer.alloc(950, 3) })
+    const transaction = bs58.encode(source.serialize({ requireAllSignatures: false, verifySignatures: false }))
+
+    mockRpc(account)
+    const ctx: NodeContext = { db: {} as NodeContext['db'], cache: {} as NodeContext['cache'], idls: {} as NodeContext['idls'], rpcUrl: RPC }
+    const result = await run(compiled.plan, { multisig: MULTISIG, member: CREATOR, transaction }, ctx)
+    if (!result.ok) throw new Error(JSON.stringify(result.error))
+    const p = result.nodeOutputs.proposal as { strategy: string; transactionCount: number; sourceTransactionVersion: string }
+    const txs = (result.nodeOutputs.tx as { transactions: { wireFormat: string; unsignedTransactionBase58: string }[] }).transactions
+    expect(p.sourceTransactionVersion).toBe('legacy')
+    expect(p.strategy).toBe('buffer')
+    expect(txs.length).toBe(p.transactionCount)
+    expect(txs.length).toBeGreaterThan(1)
+    for (const t of txs) {
+      expect(t.wireFormat).toBe('v0')
+      expect(bs58.decode(t.unsignedTransactionBase58).length).toBeLessThanOrEqual(1232)
+    }
   })
 })

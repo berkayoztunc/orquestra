@@ -34,12 +34,28 @@ import { LEGACY_MAX_TX_BYTES, MAX_COMPUTE_UNIT_LIMIT, MAX_LOADED_ACCOUNTS_DATA_S
 
 export const SQUADS_V4_PROGRAM_ID = 'SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf'
 const SYSTEM_PROGRAM_ID = '11111111111111111111111111111111'
+const COMPUTE_BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111'
 
 // Anchor discriminators: sha256("global:<ix>")[0..8] / sha256("account:Multisig")[0..8].
 const DISC_VAULT_TRANSACTION_CREATE = [48, 250, 78, 168, 208, 226, 218, 211]
 const DISC_PROPOSAL_CREATE = [220, 60, 73, 224, 30, 108, 79, 159]
 const DISC_PROPOSAL_APPROVE = [144, 37, 164, 136, 188, 216, 42, 248]
 const DISC_MULTISIG_ACCOUNT = [224, 116, 121, 186, 68, 161, 79, 236]
+const DISC_TRANSACTION_BUFFER_CREATE = [245, 201, 113, 108, 37, 63, 29, 89]
+const DISC_TRANSACTION_BUFFER_EXTEND = [230, 157, 67, 56, 5, 238, 245, 146]
+const DISC_VAULT_TRANSACTION_CREATE_FROM_BUFFER = [222, 54, 149, 68, 87, 246, 48, 231]
+
+/** Squads v4 `MAX_BUFFER_SIZE`: the largest inner message a transaction buffer can hold. */
+const SQUADS_MAX_BUFFER_BYTES = 10128
+/**
+ * Heap for the Squads instruction that materializes a large inner message (it clones and
+ * deserializes the whole message): the 32 KiB default runs out around ~8 KB
+ * (ProgramFailedToComplete). Requested whenever the message is over SQUADS_HEAP_THRESHOLD.
+ */
+const SQUADS_HEAP_BYTES = 256 * 1024
+const SQUADS_HEAP_THRESHOLD = 2048
+/** Buffer slots probed per creator when picking a free buffer index. */
+const BUFFER_INDEX_PROBE = 16
 
 /** Squads member permission bits (Permissions.mask). */
 const SQUADS_PERMISSION = { initiate: 1, vote: 2, execute: 4 } as const
@@ -50,6 +66,7 @@ const SEED_VAULT = enc.encode('vault')
 const SEED_TRANSACTION = enc.encode('transaction')
 const SEED_PROPOSAL = enc.encode('proposal')
 const SEED_EPHEMERAL_SIGNER = enc.encode('ephemeral_signer')
+const SEED_TRANSACTION_BUFFER = enc.encode('transaction_buffer')
 
 /** How many ephemeral signer slots auto-detection probes. Squads stores the count as a u8. */
 const MAX_AUTO_EPHEMERAL_SIGNERS = 16
@@ -113,6 +130,14 @@ export function getSquadsEphemeralSignerPda(transactionPda: string, index: numbe
 export function getNextEphemeralSigners(multisig: string, lastTransactionIndex: bigint, count: number, programId?: string): string[] {
   const transactionPda = getSquadsTransactionPda(multisig, lastTransactionIndex + 1n, programId)
   return Array.from({ length: count }, (_, i) => getSquadsEphemeralSignerPda(transactionPda, i, programId))
+}
+
+/** Transaction buffer PDA: `["multisig", multisig, "transaction_buffer", creator, u8 index]`. */
+function getSquadsTransactionBufferPda(multisig: string, creator: string, bufferIndex: number, programId?: string): string {
+  return PublicKey.findProgramAddressSync(
+    [SEED_PREFIX, new PublicKey(multisig).toBytes(), SEED_TRANSACTION_BUFFER, new PublicKey(creator).toBytes(), Uint8Array.of(bufferIndex)],
+    programKey(programId),
+  )[0].toBase58()
 }
 
 // ─── Multisig account ────────────────────────────────────────────────────────
@@ -350,6 +375,93 @@ export function buildProposalApproveIx(p: {
   ], w.done())
 }
 
+// ─── Transaction buffer (large proposals over several transactions) ─────────
+
+function buildTransactionBufferCreateIx(p: {
+  multisig: string; bufferPda: string; creator: string; rentPayer: string
+  bufferIndex: number; vaultIndex: number; finalBufferHash: Uint8Array; finalBufferSize: number; chunk: Uint8Array; programId?: string
+}): FlowInstruction {
+  const w = new ByteWriter()
+  w.bytes(DISC_TRANSACTION_BUFFER_CREATE)
+  w.u8(p.bufferIndex)
+  w.u8(p.vaultIndex)
+  w.bytes(p.finalBufferHash)
+  w.u16(p.finalBufferSize)
+  w.u32(p.chunk.length)
+  w.bytes(p.chunk)
+  return ixOut(programKey(p.programId).toBase58(), [
+    [p.multisig, false, false],
+    [p.bufferPda, false, true],
+    [p.creator, true, false],
+    [p.rentPayer, true, true],
+    [SYSTEM_PROGRAM_ID, false, false],
+  ], w.done())
+}
+
+function buildTransactionBufferExtendIx(p: {
+  multisig: string; bufferPda: string; creator: string; chunk: Uint8Array; programId?: string
+}): FlowInstruction {
+  const w = new ByteWriter()
+  w.bytes(DISC_TRANSACTION_BUFFER_EXTEND)
+  w.u32(p.chunk.length)
+  w.bytes(p.chunk)
+  return ixOut(programKey(p.programId).toBase58(), [
+    [p.multisig, false, false],
+    [p.bufferPda, false, true],
+    [p.creator, true, false],
+  ], w.done())
+}
+
+/**
+ * vault_transaction_create_from_buffer: the program requires the inline message to be the
+ * 6-byte empty TransactionMessage and takes the real one from the (hash-checked) buffer,
+ * then closes the buffer back to the creator.
+ */
+function buildVaultTransactionCreateFromBufferIx(p: {
+  multisig: string; transactionPda: string; bufferPda: string; creator: string; rentPayer: string
+  vaultIndex: number; ephemeralSigners?: number; memo?: string; programId?: string
+}): FlowInstruction {
+  const w = new ByteWriter()
+  w.bytes(DISC_VAULT_TRANSACTION_CREATE_FROM_BUFFER)
+  w.u8(p.vaultIndex)
+  w.u8(p.ephemeralSigners ?? 0)
+  w.u32(6)
+  w.bytes([0, 0, 0, 0, 0, 0])
+  w.optionString(p.memo)
+  return ixOut(programKey(p.programId).toBase58(), [
+    [p.multisig, false, true],
+    [p.transactionPda, false, true],
+    [p.creator, true, false],
+    [p.rentPayer, true, true],
+    [SYSTEM_PROGRAM_ID, false, false],
+    [p.bufferPda, false, true],
+    [p.creator, true, true],
+  ], w.done())
+}
+
+async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(bytes)))
+}
+
+/** First buffer index (0..15) with no existing buffer account for this creator. */
+async function findFreeBufferIndex(multisig: string, creator: string, rpcUrl: string, programId?: string): Promise<number> {
+  const pdas = Array.from({ length: BUFFER_INDEX_PROBE }, (_, i) => new PublicKey(getSquadsTransactionBufferPda(multisig, creator, i, programId)))
+  const infos = await createRpcConnection(rpcUrl).getMultipleAccountsInfo(pdas)
+  const free = infos.findIndex((info) => info === null)
+  if (free === -1) {
+    throw new SquadsError(`All ${BUFFER_INDEX_PROBE} transaction buffer slots of ${creator} are in use — close old buffers in Squads first`)
+  }
+  return free
+}
+
+/** ComputeBudget RequestHeapFrame. Compute-budget instructions apply to the whole transaction wherever they sit. */
+function requestHeapFrameIx(bytes: number): FlowInstruction {
+  const data = new Uint8Array(5)
+  data[0] = 1
+  new DataView(data.buffer).setUint32(1, bytes, true)
+  return { programId: COMPUTE_BUDGET_PROGRAM_ID, keys: [], data: Buffer.from(data).toString('base64') }
+}
+
 // ─── Inner simulation ────────────────────────────────────────────────────────
 
 export interface InnerSimulation {
@@ -429,8 +541,6 @@ export interface DecodedUnsignedTransaction {
   lookupTableAddresses: string[]
   version: 'legacy' | 'v0' | 'v1'
 }
-
-const COMPUTE_BUDGET_PROGRAM_ID = 'ComputeBudget111111111111111111111111111111'
 
 /**
  * Decompile an unsigned transaction — legacy, v0 (lookup tables are fetched and
@@ -563,8 +673,18 @@ export interface ProposeToSquadsInput {
    * inner signers. Their addresses depend on the transaction index: see getNextEphemeralSigners().
    */
   ephemeralSigners?: number
-  /** TX_V1_DISABLED kill switch: when set, a proposal too big for v0 is reported, not recommended as v1. */
+  /** TX_V1_DISABLED kill switch: when set, Transaction v1 is never used. */
   txV1Disabled?: boolean
+  /** Largest member transaction format to use. Default 'v1' (4096 bytes) unless v1 is disabled, then 'v0'. */
+  maxTxVersion?: 'v0' | 'v1'
+  /**
+   * 'auto' (default): one member transaction when it fits maxTxVersion, else the
+   * transaction-buffer route over several transactions (inner message up to 10,128 bytes).
+   * 'single': never split (error when too big). 'buffer': always use the buffer route.
+   */
+  strategy?: 'auto' | 'single' | 'buffer'
+  /** Throw (instead of warning) when the inner instructions fail simulation as the vault. */
+  failOnInnerSimulation?: boolean
   rpcUrl: string
   /** Override for forks/self-deployed Squads programs. Default: Squads v4 mainnet/devnet program. */
   programId?: string
@@ -590,8 +710,19 @@ export interface ProposeToSquadsResult {
   innerMessageBytes: number
   /** v0-compiled size of the member transaction (one signature). */
   memberTransactionBytes: number
-  /** 'v0' when it fits 1232 bytes, else 'v1' (4096 bytes). Wire it into compose_transaction's txVersion. */
+  /** Wire it into compose_transaction's txVersion: 'v0' when everything fits 1232-byte packets, else 'v1'. */
   recommendedTxVersion: 'v0' | 'v1'
+  /** 'single': one member transaction. 'buffer': create buffer → extend… → create from buffer + propose; sign and send IN ORDER. */
+  strategy: 'single' | 'buffer'
+  /** Expected number of member transactions (compose_transaction packs the instructions into this many). */
+  transactionCount: number
+  /** Buffer route only. */
+  buffer?: { address: string; index: number; chunks: number }
+  /**
+   * Pass to compose_transaction's txConfig (v1 only; null otherwise): a larger heap for big
+   * inner messages. For v0 the equivalent ComputeBudget instruction is already in `instructions`.
+   */
+  recommendedTxConfig: { heapSize: number } | null
   innerSimulation?: InnerSimulation
   warnings: string[]
 }
@@ -663,32 +794,120 @@ export async function proposeToSquads(input: ProposeToSquadsInput): Promise<Prop
   const lookupTables = await fetchLookupTableAccounts(lookupTableAddresses, input.rpcUrl)
   const message = encodeSquadsTransactionMessage(vault, inner, lookupTables)
 
-  const instructions: FlowInstruction[] = [
-    buildVaultTransactionCreateIx({
-      multisig: input.multisig, transactionPda, creator: input.creator, rentPayer: input.creator,
-      vaultIndex, ephemeralSigners: ephemeralCount, message, memo: input.memo, programId: input.programId,
-    }),
+  const proposalIxs: FlowInstruction[] = [
     buildProposalCreateIx({
       multisig: input.multisig, proposalPda, creator: input.creator, rentPayer: input.creator,
       transactionIndex, draft: input.draft, programId: input.programId,
     }),
   ]
   if (input.autoApprove) {
-    instructions.push(buildProposalApproveIx({ multisig: input.multisig, proposalPda, member: input.creator, programId: input.programId }))
+    proposalIxs.push(buildProposalApproveIx({ multisig: input.multisig, proposalPda, member: input.creator, programId: input.programId }))
   }
+  const needsHeap = message.length > SQUADS_HEAP_THRESHOLD
+  // v0 gets the heap as a ComputeBudget instruction right after the Squads create instruction
+  // (same transaction); v1 gets it through txConfig instead (no ComputeBudget instructions in v1).
+  const heapFor = (version: 'v0' | 'v1'): FlowInstruction[] => (needsHeap && version === 'v0' ? [requestHeapFrameIx(SQUADS_HEAP_BYTES)] : [])
+  const singleFor = (version: 'v0' | 'v1'): FlowInstruction[] => [
+    buildVaultTransactionCreateIx({
+      multisig: input.multisig, transactionPda, creator: input.creator, rentPayer: input.creator,
+      vaultIndex, ephemeralSigners: ephemeralCount, message, memo: input.memo, programId: input.programId,
+    }),
+    ...heapFor(version),
+    ...proposalIxs,
+  ]
 
-  const memberTransactionBytes = estimateMemberTransactionBytes(input.creator, instructions)
-  let recommendedTxVersion: 'v0' | 'v1' = 'v0'
-  if (memberTransactionBytes > LEGACY_MAX_TX_BYTES) {
-    recommendedTxVersion = 'v1'
-    if (input.txV1Disabled) {
-      warnings.push(`The member transaction is ~${memberTransactionBytes} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte v0 limit, and Transaction v1 is disabled on this server.`)
+  const maxTxVersion: 'v0' | 'v1' = input.txV1Disabled ? 'v0' : (input.maxTxVersion ?? 'v1')
+  const strategyIn = input.strategy ?? 'auto'
+  // v1's wire format differs from v0 by a few bytes (config section); keep a margin under 4096.
+  const V1_MARGIN = 96
+  const packetLimit = maxTxVersion === 'v1' ? V1_MAX_TX_BYTES - V1_MARGIN : LEGACY_MAX_TX_BYTES
+  const singleV0 = singleFor('v0')
+  const singleV0Bytes = estimateMemberTransactionBytes(input.creator, singleV0)
+  const singleV1Bytes = estimateMemberTransactionBytes(input.creator, singleFor('v1'))
+  const memberTransactionBytes = singleV0Bytes <= LEGACY_MAX_TX_BYTES ? singleV0Bytes : singleV1Bytes
+
+  let instructions: FlowInstruction[] = []
+  let strategy: 'single' | 'buffer'
+  let recommendedTxVersion: 'v0' | 'v1'
+  let transactionCount: number
+  let buffer: ProposeToSquadsResult['buffer']
+
+  if (strategyIn !== 'buffer' && memberTransactionBytes <= packetLimit) {
+    strategy = 'single'
+    recommendedTxVersion = singleV0Bytes <= LEGACY_MAX_TX_BYTES ? 'v0' : 'v1'
+    instructions = recommendedTxVersion === 'v0' ? singleV0 : singleFor('v1')
+    transactionCount = 1
+    if (recommendedTxVersion === 'v1') {
+      warnings.push(`The member transaction is ~${memberTransactionBytes} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte v0 limit: it is a Transaction v1 (${V1_MAX_TX_BYTES} bytes). The signing wallet must support v1; send it with base64.`)
+    }
+  } else if (strategyIn === 'single') {
+    throw new SquadsError(`The proposal needs ~${memberTransactionBytes} bytes, over the ${maxTxVersion} limit, and strategy is "single". Use strategy "auto"/"buffer", lookup tables, or split it.`)
+  } else {
+    if (message.length > SQUADS_MAX_BUFFER_BYTES) {
+      throw new SquadsError(`The inner message is ${message.length} bytes, over the Squads transaction-buffer maximum of ${SQUADS_MAX_BUFFER_BYTES}. Use lookup tables or split it into several proposals.`)
+    }
+    strategy = 'buffer'
+    recommendedTxVersion = maxTxVersion
+    const bufferIndex = await findFreeBufferIndex(input.multisig, input.creator, input.rpcUrl, input.programId)
+    const bufferPda = getSquadsTransactionBufferPda(input.multisig, input.creator, bufferIndex, input.programId)
+    const finalBufferHash = await sha256(message)
+    const base = { multisig: input.multisig, bufferPda, creator: input.creator, programId: input.programId }
+    // Room for data in a transaction = packet limit - (that transaction with an empty chunk) - slack for length prefixes.
+    const room = (ix: FlowInstruction) => packetLimit - estimateMemberTransactionBytes(input.creator, [ix]) - 8
+    const firstRoom = room(buildTransactionBufferCreateIx({ ...base, rentPayer: input.creator, bufferIndex, vaultIndex, finalBufferHash, finalBufferSize: message.length, chunk: new Uint8Array() }))
+    const extendRoom = room(buildTransactionBufferExtendIx({ ...base, chunk: new Uint8Array() }))
+    const chunks: Uint8Array[] = [message.subarray(0, firstRoom)]
+    // Each extend chunk is one byte shorter than the one before: two extends with identical bytes
+    // (repetitive data) would be identical transactions under one blockhash, and the second would
+    // be dropped as already processed. Distinct lengths make every extend transaction unique.
+    for (let o = firstRoom, room = extendRoom; o < message.length; o += room, room--) chunks.push(message.subarray(o, o + room))
+    const head = [
+      buildTransactionBufferCreateIx({ ...base, rentPayer: input.creator, bufferIndex, vaultIndex, finalBufferHash, finalBufferSize: message.length, chunk: chunks[0] }),
+      ...chunks.slice(1).map((chunk) => buildTransactionBufferExtendIx({ ...base, chunk })),
+    ]
+    const fromBuffer = buildVaultTransactionCreateFromBufferIx({
+      multisig: input.multisig, transactionPda, bufferPda, creator: input.creator, rentPayer: input.creator,
+      vaultIndex, ephemeralSigners: ephemeralCount, memo: input.memo, programId: input.programId,
+    })
+    // Same greedy, order-preserving packing compose_transaction does (v0 sizes are exact).
+    const pack = (ixs: FlowInstruction[]): FlowInstruction[][] => {
+      const batches: FlowInstruction[][] = [[]]
+      for (const ix of ixs) {
+        const cur = batches[batches.length - 1]
+        if (cur.length > 0 && estimateMemberTransactionBytes(input.creator, [...cur, ix]) > packetLimit) batches.push([ix])
+        else cur.push(ix)
+      }
+      return batches
+    }
+    let packed: FlowInstruction[][] | undefined
+    const heap = heapFor(maxTxVersion)
+    if (heap.length === 0) {
+      instructions = [...head, fromBuffer, ...proposalIxs]
+      packed = pack(instructions)
     } else {
-      warnings.push(`The member transaction is ~${memberTransactionBytes} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte v0 limit: compose it as Transaction v1 (${V1_MAX_TX_BYTES} bytes). The signing wallet must support v1.`)
+      // The heap request must share a transaction with create-from-buffer and never appear twice in
+      // one transaction. Try [heap, fromBuffer] then [heap, fromBuffer, heap] (the second heap catches
+      // the case where the first one was packed into the previous transaction).
+      const isHeap = (ix: FlowInstruction) => ix.programId === COMPUTE_BUDGET_PROGRAM_ID
+      for (const middle of [[heap[0], fromBuffer], [heap[0], fromBuffer, heap[0]]]) {
+        const candidate = [...head, ...middle, ...proposalIxs]
+        const batches = pack(candidate)
+        const ok = batches.every((b) => b.filter(isHeap).length <= 1) && batches.some((b) => b.includes(fromBuffer) && b.some(isHeap))
+        if (ok) {
+          instructions = candidate
+          packed = batches
+          break
+        }
+      }
+      if (!packed) throw new SquadsError('Could not place the heap request next to vault_transaction_create_from_buffer — please report this proposal size')
     }
-    if (memberTransactionBytes > V1_MAX_TX_BYTES) {
-      warnings.push(`~${memberTransactionBytes} bytes is over the ${V1_MAX_TX_BYTES}-byte v1 limit too: pass lookupTableAddresses to compress the inner message, or split it into several proposals.`)
-    }
+    transactionCount = packed.length
+    buffer = { address: bufferPda, index: bufferIndex, chunks: chunks.length }
+    warnings.push(
+      `Large proposal: ${transactionCount} member transactions via a Squads transaction buffer (${message.length}-byte inner message). ` +
+      'Sign and send them IN ORDER, each after the previous one confirms. Simulation of transaction 2+ runs against current state, ' +
+      'so it reports the buffer as missing until the earlier ones land — expected. If the run stops halfway, the buffer can be closed in Squads to reclaim its rent.',
+    )
   }
 
   if (ms.threshold <= 1 && input.autoApprove) {
@@ -703,11 +922,15 @@ export async function proposeToSquads(input: ProposeToSquadsInput): Promise<Prop
   if (input.simulateInner !== false) {
     try {
       innerSimulation = await simulateVaultInstructions(vault, inner, input.rpcUrl, lookupTables)
-      if (!innerSimulation.success) {
-        warnings.push('Inner instructions failed simulation as the vault against current state — the proposal can be created, but execution would fail as things stand. See innerSimulation.')
-      }
     } catch (e) {
       warnings.push(`Inner simulation could not run: ${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (innerSimulation && !innerSimulation.success) {
+      if (input.failOnInnerSimulation) {
+        const tail = innerSimulation.logs.slice(-6).join(' | ')
+        throw new SquadsError(`The vault could not execute these instructions as things stand (inner simulation failed: ${JSON.stringify(innerSimulation.err)}). ${tail}`)
+      }
+      warnings.push('Inner instructions failed simulation as the vault against current state — the proposal can be created, but execution would fail as things stand. See innerSimulation.')
     }
   }
 
@@ -729,6 +952,10 @@ export async function proposeToSquads(input: ProposeToSquadsInput): Promise<Prop
     innerMessageBytes: message.length,
     memberTransactionBytes,
     recommendedTxVersion,
+    recommendedTxConfig: needsHeap && recommendedTxVersion === 'v1' ? { heapSize: SQUADS_HEAP_BYTES } : null,
+    strategy,
+    transactionCount,
+    buffer,
     innerSimulation,
     warnings,
   }

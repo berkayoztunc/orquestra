@@ -1,0 +1,52 @@
+{
+  "fdl": "1.0",
+  "meta": {
+    "slug": "squads-create-proposal",
+    "name": "Squads: Create Proposal (Vault Transaction) from Any Transaction",
+    "description": "Turns any unsigned Solana transaction built with your Squads vault as the authority (from build_instruction, another flow, or any tool) into a Squads v4 vault transaction + proposal. Checks membership and permissions, simulates the instructions as the vault, and returns the member transaction(s) to sign. Large proposals use the Squads transaction buffer and return several transactions to send in order.",
+    "intent": "propose",
+    "protocol": "squads",
+    "programs": ["SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf"],
+    "networks": ["mainnet-beta", "devnet"]
+  },
+  "inputs": {
+    "multisig": { "type": "pubkey", "description": "Squads v4 multisig account (not the vault)" },
+    "member": { "type": "pubkey", "description": "Member wallet with Initiate permission — signs every returned transaction and pays rent/fees" },
+    "transaction": { "type": "string", "description": "Unsigned transaction (legacy, v0 or v1) whose instructions the vault should execute — build it with the vault address as authority/owner/feePayer" },
+    "encoding": { "type": "string", "description": "Encoding of `transaction`: base58 or base64", "default": "base58" },
+    "memo": { "type": "string", "description": "Shown in Squads next to the proposal", "default": "Proposed via Orquestra" },
+    "autoApprove": { "type": "bool", "description": "Also cast the member's approval vote", "default": false },
+    "strict": { "type": "bool", "description": "Abort if the instructions fail simulation as the vault (recommended)", "default": true },
+    "vaultIndex": { "type": "u8", "description": "Squads vault index", "default": 0 },
+    "maxTxVersion": { "type": "string", "description": "Largest member transaction format: v0 (every wallet; large proposals become several transactions via the Squads buffer) or v1 (4096-byte Transaction v1; fewer transactions, the wallet must support v1)", "default": "v0" }
+  },
+  "outputs": {
+    "transactions": {
+      "type": "transaction[]",
+      "description": "Member transaction(s) in order — tx.transactions[i].unsignedTransactionBase58 / .unsignedTransaction. More than one = sign and send in order, each after the previous confirms."
+    },
+    "proposal": { "type": "json", "description": "Vault, proposal PDA, transaction index, strategy (single/buffer), transactionCount, threshold, inner preflight, warnings." }
+  },
+  "nodes": [
+    {
+      "id": "proposal",
+      "type": "squads.propose@1",
+      "in": {
+        "multisig": "$inputs.multisig",
+        "creator": "$inputs.member",
+        "transaction": "$inputs.transaction",
+        "encoding": "$inputs.encoding",
+        "vaultIndex": "$inputs.vaultIndex",
+        "memo": "$inputs.memo",
+        "autoApprove": "$inputs.autoApprove",
+        "failOnInnerSimulation": "$inputs.strict",
+        "maxTxVersion": "$inputs.maxTxVersion"
+      }
+    },
+    {
+      "id": "tx",
+      "type": "solana.compose_transaction@1",
+      "in": { "feePayer": "$inputs.member", "instructions": "$proposal.instructions", "txVersion": "$proposal.recommendedTxVersion", "txConfig": "$proposal.recommendedTxConfig", "encoding": "base58" }
+    }
+  ]
+}

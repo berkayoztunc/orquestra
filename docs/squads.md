@@ -92,7 +92,6 @@ inner instructions simulated successfully, and the inner preflight passed as v1.
 
 ## Rolling out
 
-1. Deploy the worker (`bun run deploy:worker`) and the frontend.
-2. Publish `docs/protocols/squads/flows/squads-sol-transfer.json` with `publish_flow`. It
-   needs an ingest key and goes live immediately.
+1. ~~Deploy the worker and the frontend~~ Done 2026-12-19.
+2. ~~Publish `squads-sol-transfer`~~ Done 2026-12-19.
 3. Sign one real devnet proposal end-to-end, then approve and execute it in the Squads app.

@@ -13,5 +13,6 @@ node itself.
 
 `squads-sol-transfer` compiled, passed `flow-lint`, and ran end-to-end on mainnet on
 2026-12-19 against a real 2-of-5 multisig: the inner preflight and the member transaction
-simulation both succeeded. It is **not published yet**, because it needs the worker deploy
-that adds `squads.propose@1`.
+simulation both succeeded. Published 2026-12-19 (content hash `8353e34e…877b`) after a
+successful production `simulate_flow`; verified with the public
+`POST /flows/squads-sol-transfer/estimate`.

@@ -21,6 +21,5 @@ successful production `simulate_flow`; verified with the public
 `squads-create-proposal` ran end-to-end on a local mainnet fork (surfpool, throwaway keys,
 deployed Squads v4 program): legacy source tx → 2 v0 member txs via the buffer → second
 member approved → executed. The buffer route was also run at ~2.9 KB and ~8 KB inner
-messages, as v0 (4 and 9 txs) and v1 (1 and 3 txs), each executed successfully. Not yet
-published: it needs the worker deploy that adds `transaction`/buffer support to
-`squads.propose@1`.
+messages, as v0 (4 and 9 txs) and v1 (1 and 3 txs), each executed successfully. Published
+2026-12-19 after a successful production `simulate_flow` against a real 2-of-4 multisig.

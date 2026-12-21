@@ -1012,6 +1012,8 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
       rpcUrl?: string
       /** Run simulateTransaction on the same RPC after building (no wallet). */
       simulate?: boolean
+      /** Default true: prepend idempotent create-ATA instructions for a signer's missing ATAs. */
+      ensureAtas?: boolean
       /** Encoding for serializedTransaction in the response. Defaults to 'base58' ('base64' for v1). Use 'base64' for the modern Solana standard. */
       encoding?: 'base58' | 'base64'
       /** OPTIONAL transaction format: 'legacy' (default) | 'v0' | 'v1' (Transaction v1, SIMD-0385). */
@@ -1090,6 +1092,7 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
         encoding: body.encoding,
         txVersion: tx.txVersion,
         txConfig: tx.txConfig,
+        ...(body.ensureAtas === false ? { ensureAtas: false } : {}),
         ...(isCodama && Array.isArray(body.remainingAccounts) ? { remainingAccounts: body.remainingAccounts } : {}),
         ...(isCodama && body.namedRemainingAccounts && typeof body.namedRemainingAccounts === 'object' ? { namedRemainingAccounts: body.namedRemainingAccounts } : {}),
       },

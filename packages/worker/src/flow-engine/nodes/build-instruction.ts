@@ -83,6 +83,8 @@ const buildInstructionNode: NodeImplementation<BuildInstructionInput, BuildInstr
         args: input.args,
         feePayer: input.feePayer,
         remainingAccounts: input.remainingAccounts,
+        // Only the instruction is used here; flows create ATAs with resolve.ata@1.
+        ensureAtas: false,
       },
       project.programId,
       ctx.rpcUrl,

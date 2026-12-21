@@ -189,7 +189,7 @@ function spend(budget: RpcBudget | undefined): boolean {
 }
 
 /** getMultipleAccounts with its context slot. Throws RpcRateLimitedError / RpcJsonError / network errors. */
-async function getMultipleAccountsRpc(
+export async function getMultipleAccountsRpc(
   rpcUrl: string,
   addresses: string[],
   commitment: 'processed' | 'confirmed' = 'processed',

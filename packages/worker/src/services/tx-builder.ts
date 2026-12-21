@@ -8,6 +8,7 @@
  * `VersionedTransaction.deserialize` will not work on these bytes until a v0 builder exists.
  */
 
+import { ATA_PROGRAM, createAtaInstruction, planAtaCreates, type AtaRef } from './ata'
 import type { AnchorIDL, AnchorInstruction, AnchorAccountMeta, AnchorType, AnchorError, CodamaIDL, CodamaTypeNode, CodamaInstructionArgument } from './idl-parser'
 import { getInstruction, getDefinedTypeName, normalizeAccountMeta, normalizeField, getIDLProgramName, detectIDLFormat, getCodamaInstruction, getCodamaDiscriminatorBytes, getCodamaUserArgs } from './idl-parser'
 import type { ResolvedCluster } from '../utils/solana-rpc'
@@ -17,7 +18,7 @@ import type { CodamaV2IDL } from './codama-v2/types'
 import { resolveInstructionV2, decodeReturnDataV2, findInstruction as findInstructionV2 } from './codama-v2/instructions'
 import { base64ToBytes } from './codama-v2/bytes'
 import { MemoCache } from '../utils/memo-cache'
-import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount } from '@solana/web3.js'
+import { PublicKey, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount } from '@solana/web3.js'
 // Flow Engine (Orquestra Flow Engine / OFE) instruction shape — authored by the flow-engine
 // module in a parallel workstream. Only the type is consumed here; composeTransaction() below
 // is additive and does not touch the legacy single-instruction buildTransaction() path above.
@@ -111,6 +112,12 @@ export interface BuildTransactionRequest {
   txVersion?: TxVersion
   /** v1 only: priority fee (total lamports), compute-unit / loaded-accounts limits, heap size. Unset limits are measured via simulation. */
   txConfig?: TxV1Config
+  /**
+   * Default true: when an account of the instruction is a signer's associated token account
+   * (ATA) that does not exist yet, prepend an idempotent create-ATA instruction (paid by the
+   * fee payer). false → the transaction holds only the requested instruction.
+   */
+  ensureAtas?: boolean
 }
 
 export interface BuildTransactionResponse {
@@ -119,6 +126,8 @@ export interface BuildTransactionResponse {
   /** Encoding used for transaction and serializedTransaction fields. */
   encoding: 'base58' | 'base64'
   message: string                   // human-readable description
+  /** Token accounts the transaction creates first (ensureAtas); absent when none were missing. */
+  createdAssociatedTokenAccounts?: AtaRef[]
   accounts: AccountInfo[]           // account details used
   instruction: InstructionInfo      // instruction info
   estimatedFee: number              // estimated fee in lamports
@@ -749,6 +758,7 @@ async function buildCodamaTx(
     lastValidBlockHeight,
     blockhashSource,
     wireFormat: wire.wireFormat,
+    ...(wire.ataCreates.length ? { createdAssociatedTokenAccounts: wire.ataCreates } : {}),
     simulationError,
     simulationLogs,
     riskLevel: codamaRisk.level,
@@ -861,6 +871,7 @@ async function buildCodamaV2Tx(
     lastValidBlockHeight,
     blockhashSource,
     wireFormat: wire.wireFormat,
+    ...(wire.ataCreates.length ? { createdAssociatedTokenAccounts: wire.ataCreates } : {}),
     simulationError,
     simulationLogs,
     riskLevel: risk.level,
@@ -889,8 +900,10 @@ interface AssembledBuildWire {
   wireBytes: Uint8Array
   wireFormat: TxVersion
   estimatedFee: number
-  /** Extra risk/diagnostic notes (e.g. how v1 limits were chosen). Empty for legacy. */
+  /** Extra risk/diagnostic notes (e.g. how v1 limits were chosen, ATAs added). */
   notes: string[]
+  /** ATAs created by the prepended instructions (ensureAtas). */
+  ataCreates: AtaRef[]
 }
 
 /**
@@ -912,17 +925,66 @@ async function assembleBuildWire(a: {
   const opts = validateTxOptions({ txVersion: request.txVersion, txConfig: request.txConfig })
   const version: TxVersion = opts.txVersion ?? 'legacy'
 
+  // Missing signer ATAs → idempotent creates in front (none found: the bytes below are unchanged).
+  const ata =
+    request.ensureAtas === false || programId === ATA_PROGRAM
+      ? { creates: [] as AtaRef[], instructions: [] as TransactionInstruction[], note: null as string | null }
+      : await planAtaCreates(a.rpcUrl, request.feePayer, accountInfos.filter((acc) => acc.pubkey))
+  const pre = ata.instructions
+  const ataNotes = ata.note ? [ata.note] : []
+
   // Build serialized transaction data (simplified format for API response)
   const txData = {
     feePayer: request.feePayer,
     recentBlockhash: blockhash,
-    instructions: [{
-      programId,
-      keys: accountInfos.map((acc) => ({ pubkey: acc.pubkey, isSigner: acc.isSigner, isWritable: acc.isWritable })),
-      data: arrayToBase58(instructionData),
-    }],
+    instructions: [
+      ...pre.map((ix) => ({
+        programId: ix.programId.toBase58(),
+        keys: ix.keys.map((k) => ({ pubkey: k.pubkey.toBase58(), isSigner: k.isSigner, isWritable: k.isWritable })),
+        data: arrayToBase58(Uint8Array.from(ix.data)),
+      })),
+      {
+        programId,
+        keys: accountInfos.map((acc) => ({ pubkey: acc.pubkey, isSigner: acc.isSigner, isWritable: acc.isWritable })),
+        data: arrayToBase58(instructionData),
+      },
+    ],
   }
   const txRawBytes = new TextEncoder().encode(JSON.stringify(txData))
+
+  // Same account handling as the legacy message builder: placeholder entries without a pubkey are skipped.
+  const keys = accountInfos.filter((acc) => acc.pubkey).map((acc) => ({
+    pubkey: acc.pubkey,
+    isSigner: acc.isSigner,
+    isWritable: acc.isWritable,
+  }))
+  const mainIx = (): TransactionInstruction =>
+    new TransactionInstruction({
+      programId: new PublicKey(programId),
+      keys: keys.map((k) => ({ pubkey: new PublicKey(k.pubkey), isSigner: k.isSigner, isWritable: k.isWritable })),
+      data: Buffer.from(instructionData),
+    })
+
+  if (version === 'legacy' && pre.length > 0) {
+    // Create-ATA instructions in front: compile the multi-instruction legacy message with web3.js.
+    const encoding = request.encoding === 'base64' ? 'base64' : 'base58'
+    const tx = new Transaction({ feePayer: new PublicKey(request.feePayer), recentBlockhash: blockhash })
+    tx.add(...pre, mainIx())
+    const wireBytes = new Uint8Array(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+    if (wireBytes.length > LEGACY_MAX_TX_BYTES) {
+      throw new Error(`With the create-ATA instructions this transaction is ${wireBytes.length} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte limit — create the token accounts first (ensure_token_accounts) and rebuild with ensureAtas: false, or use txVersion "v1"`)
+    }
+    return {
+      txBase58: encoding === 'base64' ? uint8ArrayToBase64(txRawBytes) : base58Encode(txRawBytes),
+      serializedTransaction: encoding === 'base64' ? uint8ArrayToBase64(wireBytes) : base58Encode(wireBytes),
+      encoding,
+      wireBytes,
+      wireFormat: 'legacy',
+      estimatedFee: 5000 * tx.compileMessage().header.numRequiredSignatures,
+      notes: ataNotes,
+      ataCreates: ata.creates,
+    }
+  }
 
   if (version === 'legacy') {
     const encoding = request.encoding === 'base64' ? 'base64' : 'base58'
@@ -942,16 +1004,10 @@ async function assembleBuildWire(a: {
       wireBytes,
       wireFormat: 'legacy',
       estimatedFee: 5000, // base fee in lamports
-      notes: [],
+      notes: ataNotes,
+      ataCreates: [],
     }
   }
-
-  // Same account handling as the legacy message builder: placeholder entries without a pubkey are skipped.
-  const keys = accountInfos.filter((acc) => acc.pubkey).map((acc) => ({
-    pubkey: acc.pubkey,
-    isSigner: acc.isSigner,
-    isWritable: acc.isWritable,
-  }))
 
   let wireBytes: Uint8Array
   let estimatedFee = 5000
@@ -961,13 +1017,7 @@ async function assembleBuildWire(a: {
     const message = new TransactionMessage({
       payerKey: new PublicKey(request.feePayer),
       recentBlockhash: blockhash,
-      instructions: [
-        new TransactionInstruction({
-          programId: new PublicKey(programId),
-          keys: keys.map((k) => ({ pubkey: new PublicKey(k.pubkey), isSigner: k.isSigner, isWritable: k.isWritable })),
-          data: Buffer.from(instructionData),
-        }),
-      ],
+      instructions: [...pre, mainIx()],
     }).compileToV0Message([])
     wireBytes = new VersionedTransaction(message).serialize()
     if (wireBytes.length > LEGACY_MAX_TX_BYTES) {
@@ -975,9 +1025,14 @@ async function assembleBuildWire(a: {
     }
   } else {
     const generic: GenericInstruction = { programId, keys, data: instructionData }
+    const preGeneric: GenericInstruction[] = pre.map((ix) => ({
+      programId: ix.programId.toBase58(),
+      keys: ix.keys.map((k) => ({ pubkey: k.pubkey.toBase58(), isSigner: k.isSigner, isWritable: k.isWritable })),
+      data: Uint8Array.from(ix.data),
+    }))
     const finalized = await finalizeV1Transaction({
       feePayer: request.feePayer,
-      instructions: [generic],
+      instructions: [...preGeneric, generic],
       blockhash,
       lastValidBlockHeight: a.lastValidBlockHeight,
       config: opts.txConfig,
@@ -997,7 +1052,8 @@ async function assembleBuildWire(a: {
     wireBytes,
     wireFormat: version,
     estimatedFee,
-    notes,
+    notes: [...ataNotes, ...notes],
+    ataCreates: ata.creates,
   }
 }
 
@@ -1192,6 +1248,7 @@ async function buildTransactionWith(
     lastValidBlockHeight,
     blockhashSource,
     wireFormat: wire.wireFormat,
+    ...(wire.ataCreates.length ? { createdAssociatedTokenAccounts: wire.ataCreates } : {}),
     simulationError,
     simulationLogs,
     riskLevel: anchorRisk.level,
@@ -1801,6 +1858,28 @@ export function validateBuildRequest(
 // wide signing window. Kill switch: setBlockhashCacheDisabled(true) (env-driven).
 const blockhashCache = new MemoCache<{ blockhash: string; lastValidBlockHeight?: number }>(8, 15_000)
 let blockhashCacheDisabled = false
+
+/**
+ * Unsigned legacy transaction that creates the given ATAs (CreateIdempotent, paid by feePayer).
+ * Used by the ensure_token_accounts MCP tool: sign and send it before the swap / transfer.
+ */
+export async function buildCreateAtasTransaction(
+  feePayer: string,
+  refs: AtaRef[],
+  rpcUrl: string,
+  encoding: 'base58' | 'base64' = 'base64',
+): Promise<{ serializedTransaction: string; encoding: 'base58' | 'base64'; recentBlockhash: string; lastValidBlockHeight?: number }> {
+  const latest = await fetchLatestBlockhash(rpcUrl)
+  const tx = new Transaction({ feePayer: new PublicKey(feePayer), recentBlockhash: latest.blockhash })
+  tx.add(...refs.map((r) => createAtaInstruction(feePayer, r)))
+  const bytes = new Uint8Array(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+  return {
+    serializedTransaction: encoding === 'base64' ? uint8ArrayToBase64(bytes) : base58Encode(bytes),
+    encoding,
+    recentBlockhash: latest.blockhash,
+    lastValidBlockHeight: latest.lastValidBlockHeight,
+  }
+}
 
 export function setBlockhashCacheDisabled(disabled: boolean): void {
   blockhashCacheDisabled = disabled

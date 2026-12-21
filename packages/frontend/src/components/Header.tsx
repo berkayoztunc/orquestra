@@ -12,6 +12,7 @@ const navItems = [
   { to: '/', label: 'Home' },
   { to: '/explorer', label: 'Explorer' },
   { to: '/flows', label: 'Flows' },
+  { to: '/simulator', label: 'Simulator' },
   { to: '/docs/api', label: 'Docs' },
 ]
 

@@ -769,3 +769,137 @@ export async function runFlowEstimate(
       : { ok: false, reason: typeof res.data?.error === 'string' ? res.data.error : `Request failed (${res.status})` }
   return { status: res.status, ms: Math.round(performance.now() - t0), data }
 }
+
+// ─── Transaction explain / simulator ─────────────────
+// Mirrors ExplainResult in packages/worker/src/services/tx-explainer.ts (kept loose: display only).
+
+export type ExplainRiskLevel = 'low' | 'medium' | 'high' | 'unknown'
+export type ExplainNameTrust = 'builtin' | 'verified' | 'unverified'
+
+export interface ExplainedInstruction {
+  index: number
+  stackHeight?: number
+  programId: string
+  programName: string | null
+  name: string | null
+  decoded: boolean
+  decoder: 'builtin' | 'anchor' | 'codama' | 'codama-v2' | null
+  nameTrust: ExplainNameTrust | null
+  args: Record<string, unknown> | null
+  accounts: Array<{ name?: string; pubkey: string; isSigner: boolean; isWritable: boolean }>
+  dataBase64: string
+  idlSource?: string | null
+  decodeError?: string
+}
+
+export interface ExplainWarning {
+  code: string
+  severity: 'info' | 'warning' | 'critical'
+  message: string
+}
+
+export interface ExplainBalanceChanges {
+  feeLamports: string
+  feeExact: boolean
+  sol: Array<{
+    address: string
+    preLamports: string
+    postLamports: string
+    deltaLamports: string
+    netDeltaLamports: string
+    netDeltaSol: string
+    isSigner: boolean
+    isFeePayer: boolean
+  }>
+  tokens: Array<{
+    address: string
+    mint: string
+    owner: string
+    programId: string
+    preAmount: string
+    postAmount: string
+    rawDelta: string
+    uiDelta: string | null
+    decimals: number | null
+    ownerIsSigner: boolean
+    isNative: boolean
+    confidential: boolean
+  }>
+  createdAccounts: Array<{ address: string; owner: string; lamports: string; space: number }>
+  closedAccounts: Array<{ address: string; previousOwner: string; lamports: string }>
+  ownerChanges: Array<{ address: string; from: string; to: string }>
+  truncated: boolean
+  approximate: boolean
+  slotGap: number | null
+  warnings: ExplainWarning[]
+}
+
+export interface ExplainResult {
+  version: 'legacy' | 0 | 1 | string | number
+  encoding: string
+  feePayer: string
+  recentBlockhash: string
+  numSignatures: number
+  hasSignatures: boolean
+  requiredSigners: string[]
+  lookupTableAddresses: string[]
+  computeBudget: Record<string, string | number>
+  estimatedFeeLamports: string
+  instructions: ExplainedInstruction[]
+  innerInstructions: ExplainedInstruction[] | null
+  cpiPrograms: Array<{ instructionIndex: number; programId: string; depth: number }> | null
+  programs: Array<{
+    programId: string
+    programName: string | null
+    source: 'builtin' | 'idl' | 'unknown'
+    idlSource?: string | null
+    nameTrust: ExplainNameTrust | null
+    vetting?: { status: 'ok' | 'timeout' | 'error' | 'skipped'; summary?: Record<string, unknown>; error?: string }
+  }>
+  simulation: {
+    ran: boolean
+    success: boolean | null
+    err: unknown | null
+    logs: string[]
+    unitsConsumed: number | null
+    unavailableReason?: string
+  }
+  balanceChanges: ExplainBalanceChanges | null
+  balanceChangesUnavailableReason?: string
+  decodedError: { code: number; name: string; msg: string } | null
+  decodedErrorContext: { instructionIndex: number | null; programId: string | null; viaCpi: boolean; customCode: number | null } | null
+  risk: { level: ExplainRiskLevel; signals: Array<{ code: string; severity: 'info' | 'low' | 'medium' | 'high'; message: string; instructionIndex?: number }> }
+  warnings: ExplainWarning[]
+  signingWarning: string | null
+}
+
+export interface ExplainRequest {
+  serializedTransaction: string
+  encoding?: 'auto' | 'base64' | 'base58'
+  network?: 'mainnet-beta' | 'devnet' | 'testnet'
+  includeSimulation?: boolean
+  includeDiffs?: boolean
+  vetPrograms?: boolean
+}
+
+/** POST /api/tx/explain — 5 calls/min per IP. Never throws on HTTP errors: returns { ok: false, error }. */
+export async function explainTransaction(
+  body: ExplainRequest,
+): Promise<{ ok: true; ms: number; data: ExplainResult } | { ok: false; ms: number; status: number; error: string }> {
+  const base = import.meta.env.VITE_WORKER_URL || 'https://api.orquestra.dev'
+  const t0 = performance.now()
+  try {
+    const res = await axios.post(`${base}/api/tx/explain`, body, { validateStatus: () => true })
+    const ms = Math.round(performance.now() - t0)
+    if (res.status >= 200 && res.status < 300) return { ok: true, ms, data: res.data as ExplainResult }
+    const error =
+      res.status === 429
+        ? 'Rate limit: 5 explains per minute. Wait a moment and try again.'
+        : typeof res.data?.error === 'string'
+          ? res.data.error
+          : `Request failed (${res.status})`
+    return { ok: false, ms, status: res.status, error }
+  } catch (e) {
+    return { ok: false, ms: Math.round(performance.now() - t0), status: 0, error: e instanceof Error ? e.message : 'Network error' }
+  }
+}

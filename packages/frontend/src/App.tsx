@@ -22,6 +22,7 @@ import Lists from '@/pages/Lists'
 import ListsDocs from '@/pages/ListsDocs'
 import Updates from '@/pages/Updates'
 import Sync from '@/pages/Sync'
+import Simulator from '@/pages/Simulator'
 import { ToastProvider } from '@/components/Toast'
 import { useAuthStore } from '@/store/auth'
 
@@ -41,6 +42,7 @@ function App(): JSX.Element {
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/explorer" element={<Explorer />} />
             <Route path="/flows" element={<Flows />} />
+            <Route path="/simulator" element={<Simulator />} />
             <Route path="/project/:programId" element={<ProjectDetail />} />
             <Route path="/auth/callback" element={<AuthCallback />} />
             <Route path="/auth/error" element={<AuthError />} />

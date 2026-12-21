@@ -99,6 +99,21 @@ describe('decodeTransactionError', () => {
     expect(decodeCodamaV1Error({ InstructionError: [0, { Custom: 7 }] }, CODAMA_V1_IDL)?.name).toBe('overflow')
   })
 
+  test('no IDL: AnchorError log line names the error only when its number matches', async () => {
+    const { err, logs } = topLevelFail(6005)
+    const line = (n: number) =>
+      `Program log: AnchorError thrown in programs/x/src/lib.rs:1. Error Code: BondingCurveComplete. Error Number: ${n}. Error Message: The bonding curve has completed.`
+    const withLog = [...logs.slice(0, 1), line(6005), ...logs.slice(1)]
+    const r = await decodeTransactionError(err, withLog, [PROG], async () => null)
+    expect(r.decodedError).toEqual({ code: 6005, name: 'BondingCurveComplete', msg: 'The bonding curve has completed' })
+    expect(r.decodedErrorContext).toMatchObject({ idlSource: 'logs', viaCpi: false })
+
+    const mismatch = [...logs.slice(0, 1), line(6000), ...logs.slice(1)]
+    const r2 = await decodeTransactionError(err, mismatch, [PROG], async () => null)
+    expect(r2.decodedError).toBeNull()
+    expect(r2.decodedErrorContext?.reason).toBe('no_idl')
+  })
+
   test('resolver failures never throw', async () => {
     const { err, logs } = topLevelFail(6000)
     const r = await decodeTransactionError(err, logs, [PROG], async () => {

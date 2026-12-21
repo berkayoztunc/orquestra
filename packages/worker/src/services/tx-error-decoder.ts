@@ -127,6 +127,19 @@ function anchorNamedErrorFromLogs(idl: unknown, logs: string[]): DecodedProgramE
 }
 
 /**
+ * No IDL: read the failing program's own `AnchorError … Error Code: X. Error Number: N. Error Message: M.`
+ * line. Accepted only when N equals the Custom code, so a stray log line can't name the wrong error.
+ * The text is the program's own claim (not an IDL), so the context marks it idlSource 'logs'.
+ */
+function anchorErrorFromLogsOnly(logs: string[], customCode: number): DecodedProgramError | null {
+  for (const line of logs) {
+    const m = line.match(/AnchorError\b.*?Error Code:\s*([A-Za-z0-9_]+)\.\s*Error Number:\s*(\d+)\.(?:\s*Error Message:\s*(.*?)\.?\s*$)?/)
+    if (m && Number(m[2]) === customCode) return { code: customCode, name: m[1], msg: (m[3] ?? '').trim() }
+  }
+  return null
+}
+
+/**
  * Decode a transaction error against the failing program's IDL. Never throws: an unknown
  * program, a missing IDL or a resolver failure gives `decodedError: null` with a reason.
  */
@@ -150,7 +163,12 @@ export async function decodeTransactionError(
   } catch {
     resolved = null
   }
-  if (!resolved) return { decodedError: null, decodedErrorContext: { ...base, reason: 'no_idl' } }
+  if (!resolved) {
+    const fromLogs = !target.viaCpi && target.customCode != null ? anchorErrorFromLogsOnly(logs ?? [], target.customCode) : null
+    return fromLogs
+      ? { decodedError: fromLogs, decodedErrorContext: { ...base, idlSource: 'logs' } }
+      : { decodedError: null, decodedErrorContext: { ...base, reason: 'no_idl' } }
+  }
   const ctx: DecodedErrorContext = { ...base, idlSource: resolved.idlSource ?? null }
 
   let decoded: DecodedProgramError | null = null

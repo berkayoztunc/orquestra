@@ -22,6 +22,7 @@ import {
   TOKEN_PROGRAM,
   USDC,
   RPC,
+  BLOCKHASH,
 } from './helpers/tx-fixtures'
 
 const realFetch = globalThis.fetch
@@ -318,6 +319,47 @@ describe('explainTransaction (mock RPC simulation)', () => {
     expect(r.risk.level).toBe('high')
   })
 
+  test('jsonParsed inner instructions (parsed + partially decoded) — no crash, CPI approve still flagged', async () => {
+    const delegate = key(21)
+    const tokenAcc = key(22)
+    const wire = wireTx(WALLET, [ix(UNKNOWN_PROG, [[WALLET, true, true], [TOKEN_PROGRAM, false, false]], [1])])
+    mockRpc((method) => {
+      if (method === 'getMultipleAccounts') return multipleAccounts([account(10n * SOL, SYSTEM_PROGRAM)])
+      return simResult({
+        accounts: [account(10n * SOL - 5000n, SYSTEM_PROGRAM)],
+        innerInstructions: [
+          {
+            index: 0,
+            instructions: [
+              // Agave's simulateTransaction: known programs come back parsed, without accounts/data
+              {
+                program: 'spl-token',
+                programId: TOKEN_PROGRAM,
+                parsed: { type: 'approve', info: { source: tokenAcc, delegate, owner: WALLET, amount: '18446744073709551615' } },
+                stackHeight: 2,
+              },
+              // ...unknown programs come back partially decoded: base58 account strings
+              { programId: UNKNOWN_PROG, accounts: [WALLET, tokenAcc], data: bs58.encode(Uint8Array.from([9])), stackHeight: 2 },
+              { program: 'spl-token', programId: TOKEN_PROGRAM, parsed: 'unparseable', stackHeight: 3 },
+            ],
+          },
+        ],
+        logs: [`Program ${UNKNOWN_PROG} invoke [1]`, `Program ${UNKNOWN_PROG} success`],
+      })
+    })
+    const r = await explainTransaction(wire, 'base64', options({ includeSimulation: true, includeDiffs: true }))
+    expect(r.innerInstructions).toHaveLength(3)
+    expect(r.innerInstructions?.[0]).toMatchObject({ name: 'approve', decoder: 'builtin', stackHeight: 2, programName: 'Token Program' })
+    expect(r.innerInstructions?.[0].accounts.map((a) => a.name)).toEqual(['source', 'delegate', 'owner'])
+    expect(r.innerInstructions?.[0].accounts.find((a) => a.name === 'owner')?.isSigner).toBe(true)
+    expect(r.innerInstructions?.[1]).toMatchObject({ programId: UNKNOWN_PROG, stackHeight: 2 })
+    expect(r.innerInstructions?.[1].accounts.map((a) => a.pubkey)).toEqual([WALLET, tokenAcc])
+    expect(r.innerInstructions?.[2]).toMatchObject({ decoded: false, name: null })
+    const approve = r.risk.signals.find((s) => s.code === 'token_approve')
+    expect(approve?.message).toContain('UNLIMITED')
+    expect(approve?.message).toContain(delegate)
+  })
+
   test('simulated 250 USDC outflow → warning; diff rate-limited → static estimate instead', async () => {
     const ata = key(21)
     const dst = key(22)
@@ -397,5 +439,37 @@ describe('fetchIDLByProgramId', () => {
     }
     expect(await fetchIDLByProgramId(ANCHOR_PROG, { DB: db as any })).toBeNull()
     expect(await fetchIDLByProgramId('not-a-key', { DB: db as any })).toBeNull()
+  })
+})
+
+describe('web3.js transaction JSON input', () => {
+  const transferData = bs58.encode(Uint8Array.from([2, 0, 0, 0, ...u64le(1_000n)]))
+  const json = JSON.stringify({
+    feePayer: WALLET,
+    recentBlockhash: BLOCKHASH,
+    instructions: [{ programId: SYSTEM_PROGRAM, keys: [{ pubkey: WALLET, isSigner: true, isWritable: true }, { pubkey: OTHER, isSigner: false, isWritable: true }], data: transferData }],
+  })
+
+  test('plain, base58-wrapped and base64-wrapped JSON compile to the same legacy transaction', async () => {
+    const forms = [json, bs58.encode(new TextEncoder().encode(json)), Buffer.from(json).toString('base64')]
+    for (const text of forms) {
+      const d = await decodeTransaction(text, 'auto')
+      expect(d.encoding).toBe('json')
+      expect(d.version).toBe('legacy')
+      expect(d.feePayer).toBe(WALLET)
+      expect(d.instructions).toHaveLength(1)
+      expect(d.instructions[0].programId).toBe(SYSTEM_PROGRAM)
+    }
+    const r = await explainTransaction(json, 'auto', options())
+    expect(r.instructions[0]).toMatchObject({ name: 'transfer', decoder: 'builtin' })
+    expect(r.instructions[0].args?.lamports).toBe('1000')
+  })
+
+  test('byte-array data is accepted; malformed objects give a clear error', async () => {
+    const arr = JSON.stringify({ ...JSON.parse(json), instructions: [{ ...JSON.parse(json).instructions[0], data: [2, 0, 0, 0, 232, 3, 0, 0, 0, 0, 0, 0] }] })
+    expect((await decodeTransaction(arr, 'auto')).instructions).toHaveLength(1)
+    await expect(decodeTransaction('{"hello":1}', 'auto')).rejects.toThrow(TxDecodeError)
+    await expect(decodeTransaction(JSON.stringify({ instructions: [] }), 'auto')).rejects.toThrow('feePayer')
+    await expect(decodeTransaction(JSON.stringify({ feePayer: 'not-a-key', instructions: [{ programId: SYSTEM_PROGRAM, keys: [], data: '' }] }), 'auto')).rejects.toThrow(TxDecodeError)
   })
 })

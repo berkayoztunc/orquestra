@@ -125,9 +125,25 @@ export type DiffUnavailableReason =
   | 'diff_rate_limited'
   | 'diff_error'
 
+/**
+ * simulateTransaction returns inner instructions jsonParsed (Agave), so one group can mix:
+ *  - parsed:            { program, programId, parsed: { type, info } | string, stackHeight }  (System, Token, ATA, …)
+ *  - partially decoded: { programId, accounts: string[], data (base58), stackHeight }
+ *  - compiled:          { programIdIndex, accounts: number[], data (base58), stackHeight }   (older / other RPCs)
+ */
+export type RpcInnerInstructionItem = {
+  programIdIndex?: number
+  programId?: string
+  program?: string
+  parsed?: { type?: string; info?: Record<string, unknown> } | string
+  accounts?: Array<number | string>
+  data?: string
+  stackHeight?: number | null
+}
+
 export interface RpcInnerInstruction {
   index: number
-  instructions: Array<{ programIdIndex: number; accounts: number[]; data: string; stackHeight?: number | null }>
+  instructions: RpcInnerInstructionItem[]
 }
 
 /** Same shape as tx-builder's simulateTransactionRpc result, plus the extras this module reads. */

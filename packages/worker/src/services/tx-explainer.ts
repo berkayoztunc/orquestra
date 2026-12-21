@@ -648,6 +648,61 @@ function cpiProgramsFromLogs(logs: string[]): Array<{ instructionIndex: number; 
 
 // ─── Risk ────────────────────────────────────────────────────────────────────
 
+/**
+ * Inner instruction the RPC already parsed (jsonParsed: System, Token, ATA, loaders…). There is no raw
+ * data, so the parsed `info` becomes the args, and its address fields become named accounts. Field names
+ * are mapped onto the ones the built-in decoders use, so instructionSignals reads both the same way.
+ */
+const PARSED_ACCOUNT_ALIASES: Record<string, Record<string, string>> = {
+  setAuthority: { authority: 'currentAuthority', multisigAuthority: 'currentAuthority', mint: 'account' },
+  upgrade: { programAccount: 'program' },
+  approve: { multisigOwner: 'owner' },
+  approveChecked: { multisigOwner: 'owner' },
+  closeAccount: { multisigOwner: 'owner' },
+}
+const BASE58_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/
+
+function explainParsedInner(
+  programId: string,
+  ix: { program?: string; parsed?: { type?: string; info?: Record<string, unknown> } | string; stackHeight?: number | null },
+  index: number,
+  toAccount: (ref: string) => ExplainedAccount,
+): ExplainedInstruction {
+  const parsed = typeof ix.parsed === 'object' && ix.parsed !== null ? ix.parsed : null
+  const name = parsed?.type ?? null
+  const info = parsed?.info ?? {}
+  const aliases = (name && PARSED_ACCOUNT_ALIASES[name]) || {}
+  const args: Record<string, unknown> = {}
+  const accounts: ExplainedAccount[] = []
+  for (const [key, value] of Object.entries(info)) {
+    if (typeof value === 'string' && BASE58_ADDRESS.test(value) && key !== 'owner' && key !== 'newAuthority') {
+      accounts.push({ ...toAccount(value), name: aliases[key] ?? key })
+    } else if (key === 'owner' && typeof value === 'string' && name !== 'assign' && name !== 'assignWithSeed' && name !== 'createAccount') {
+      // Token instructions: `owner` is the signing owner account; System: `owner` is the new program owner (an arg).
+      accounts.push({ ...toAccount(value), name: 'owner' })
+    } else {
+      args[key] = value
+    }
+  }
+  // approveChecked / transferChecked carry { tokenAmount: { amount, decimals, … } }
+  const tokenAmount = info.tokenAmount as { amount?: unknown } | undefined
+  if (args.amount === undefined && tokenAmount?.amount !== undefined) args.amount = String(tokenAmount.amount)
+  return {
+    index,
+    stackHeight: ix.stackHeight ?? 2,
+    programId,
+    programName: BUILTIN_PROGRAM_NAMES[programId] ?? ix.program ?? null,
+    name,
+    decoded: name !== null,
+    decoder: name !== null ? 'builtin' : null,
+    nameTrust: name !== null ? 'builtin' : null,
+    args: name !== null ? args : null,
+    accounts,
+    dataBase64: '',
+    ...(name === null ? { decodeError: typeof ix.parsed === 'string' ? ix.parsed : 'RPC returned no parsed form' } : {}),
+  }
+}
+
 const SEVERITY_RANK: Record<RiskSignal['severity'], number> = { info: 0, low: 1, medium: 2, high: 3 }
 
 function accountNamed(ix: ExplainedInstruction, name: string): ExplainedAccount | undefined {
@@ -892,19 +947,23 @@ export async function explainTransaction(
   if (rpcInner) {
     const flat: Array<{ index: number; ix: RpcInnerInstruction['instructions'][number] }> = []
     for (const group of rpcInner) for (const ix of group.instructions) flat.push({ index: group.index, ix })
+    const keyByPubkey = new Map(tx.accountKeys.map((k) => [k.pubkey, k]))
+    const toAccount = (ref: number | string): ExplainedAccount => {
+      const k = typeof ref === 'number' ? tx.accountKeys[ref] : keyByPubkey.get(ref)
+      return { pubkey: k?.pubkey ?? (typeof ref === 'string' ? ref : 'unknown'), isSigner: !!k?.isSigner, isWritable: !!k?.isWritable }
+    }
     innerInstructions = await Promise.all(
       flat.slice(0, MAX_INNER_INSTRUCTIONS).map(({ index, ix }) => {
-        const programId = tx.accountKeys[ix.programIdIndex]?.pubkey ?? 'unknown'
+        const programId =
+          ix.programId ?? (typeof ix.programIdIndex === 'number' ? tx.accountKeys[ix.programIdIndex]?.pubkey : undefined) ?? 'unknown'
+        if (ix.parsed !== undefined) return Promise.resolve(explainParsedInner(programId, ix, index, toAccount))
         let data: Uint8Array
         try {
-          data = bs58.decode(ix.data)
+          data = bs58.decode(ix.data ?? '')
         } catch {
           data = new Uint8Array()
         }
-        const accounts = ix.accounts.map((i) => {
-          const k = tx.accountKeys[i]
-          return { pubkey: k?.pubkey ?? 'unknown', isSigner: !!k?.isSigner, isWritable: !!k?.isWritable }
-        })
+        const accounts = (ix.accounts ?? []).map(toAccount)
         return explainInstruction(programId, data, accounts, index, resolve, ix.stackHeight ?? 2)
       }),
     )

@@ -11,6 +11,7 @@
  */
 
 import bs58 from 'bs58'
+import { PublicKey, Transaction, TransactionInstruction } from '@solana/web3.js'
 import { rpcFetch, RPC_TIMEOUTS } from '../utils/solana-rpc'
 
 export const MAX_TX_BYTES = 4096 // v1 packet cap; legacy/v0 are smaller
@@ -29,7 +30,8 @@ export class TxDecodeError extends Error {
   }
 }
 
-export type TxEncoding = 'base64' | 'base58'
+/** How the input text was read. `json`: a web3.js-style transaction object (plain or base58/base64-wrapped), compiled to a legacy message. */
+export type TxEncoding = 'base64' | 'base58' | 'json'
 
 export interface DecodedAccountKey {
   pubkey: string
@@ -92,6 +94,67 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin)
 }
 
+const JSON_OPEN_BRACE = 0x7b // '{' — never a valid first wire byte: 123 signatures would need 7872 bytes
+
+function bytesFromJsonData(data: unknown): Uint8Array {
+  if (typeof data === 'string') {
+    try {
+      return bs58.decode(data)
+    } catch {
+      return base64ToBytes(data)
+    }
+  }
+  if (Array.isArray(data) && data.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) return Uint8Array.from(data as number[])
+  const buf = data as { type?: string; data?: unknown } | null
+  if (buf && buf.type === 'Buffer' && Array.isArray(buf.data)) return Uint8Array.from(buf.data as number[])
+  throw new TxDecodeError('instruction data must be a base58/base64 string or a byte array')
+}
+
+/**
+ * Some tools hand out the transaction as a web3.js-style object instead of wire bytes:
+ * `{ feePayer, recentBlockhash, instructions: [{ programId, keys: [{ pubkey, isSigner, isWritable }], data }] }`
+ * (as plain JSON, or base58/base64 of that JSON). Compile it to an unsigned legacy transaction.
+ * Returns null when the text is not such an object.
+ */
+function wireFromTransactionJson(json: string): Uint8Array | null {
+  let obj: unknown
+  try {
+    obj = JSON.parse(json)
+  } catch {
+    return null
+  }
+  const t = obj as { feePayer?: unknown; recentBlockhash?: unknown; instructions?: unknown }
+  if (!t || typeof t !== 'object' || !Array.isArray(t.instructions)) return null
+  if (typeof t.feePayer !== 'string') throw new TxDecodeError('transaction JSON has no feePayer')
+  if (t.instructions.length === 0) throw new TxDecodeError('transaction JSON has no instructions')
+  if (t.instructions.length > MAX_INSTRUCTIONS) throw new TxDecodeError(`transaction JSON has more than ${MAX_INSTRUCTIONS} instructions`)
+  try {
+    const tx = new Transaction({
+      feePayer: new PublicKey(t.feePayer),
+      // replaceRecentBlockhash swaps it at simulation time; any 32-byte value compiles.
+      recentBlockhash: typeof t.recentBlockhash === 'string' ? t.recentBlockhash : '11111111111111111111111111111111',
+    })
+    for (const raw of t.instructions as Array<{ programId?: unknown; keys?: unknown; data?: unknown }>) {
+      if (typeof raw?.programId !== 'string' || !Array.isArray(raw.keys)) throw new TxDecodeError('each instruction needs programId and keys')
+      tx.add(
+        new TransactionInstruction({
+          programId: new PublicKey(raw.programId),
+          keys: (raw.keys as Array<{ pubkey?: unknown; isSigner?: unknown; isWritable?: unknown }>).map((k) => ({
+            pubkey: new PublicKey(String(k?.pubkey)),
+            isSigner: k?.isSigner === true,
+            isWritable: k?.isWritable === true,
+          })),
+          data: Buffer.from(bytesFromJsonData(raw.data ?? '')),
+        }),
+      )
+    }
+    return new Uint8Array(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+  } catch (e) {
+    if (e instanceof TxDecodeError) throw e
+    throw new TxDecodeError(`transaction JSON could not be compiled: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
 /**
  * Parse the wire text into bytes. `auto`: a character outside the base58 alphabet means base64;
  * otherwise base58 is tried first (a transaction rarely parses both ways), then base64.
@@ -105,7 +168,13 @@ function parseWireTransaction(
   // base64 of 4096 bytes is ~5.5k chars, base58 ~5.6k: anything far beyond is not a transaction.
   if (text.length > 8192) throw new TxDecodeError(`transaction text is ${text.length} characters — larger than any Solana transaction`)
 
-  const tryDecode = (enc: TxEncoding): Uint8Array => {
+  if (text.startsWith('{')) {
+    const wire = wireFromTransactionJson(text)
+    if (!wire) throw new TxDecodeError('JSON input must be a transaction object: { feePayer, recentBlockhash, instructions }')
+    return finish(wire, 'json')
+  }
+
+  const tryDecode = (enc: 'base64' | 'base58'): Uint8Array => {
     try {
       return enc === 'base64' ? base64ToBytes(text) : bs58.decode(text)
     } catch {
@@ -114,7 +183,7 @@ function parseWireTransaction(
   }
 
   let bytes: Uint8Array
-  let used: TxEncoding
+  let used: 'base64' | 'base58'
   if (encoding === 'auto') {
     if (/[^1-9A-HJ-NP-Za-km-z]/.test(text)) {
       bytes = tryDecode('base64')
@@ -129,12 +198,21 @@ function parseWireTransaction(
       }
     }
   } else {
-    bytes = tryDecode(encoding)
-    used = encoding
+    bytes = tryDecode(encoding === 'json' ? 'base64' : encoding)
+    used = encoding === 'json' ? 'base64' : encoding
   }
+  // base58/base64 of a transaction JSON object (not wire bytes)
+  if (bytes[0] === JSON_OPEN_BRACE) {
+    const wire = wireFromTransactionJson(new TextDecoder().decode(bytes))
+    if (wire) return finish(wire, 'json')
+  }
+  return finish(bytes, used)
+}
+
+function finish(bytes: Uint8Array, encoding: TxEncoding): { bytes: Uint8Array; encoding: TxEncoding } {
   if (bytes.length > MAX_TX_BYTES) throw new TxDecodeError(`transaction is ${bytes.length} bytes — over the ${MAX_TX_BYTES}-byte limit`)
   if (bytes.length < 4) throw new TxDecodeError('transaction is too short')
-  return { bytes, encoding: used }
+  return { bytes, encoding }
 }
 
 /** Parse an Address Lookup Table account's data into its addresses. */

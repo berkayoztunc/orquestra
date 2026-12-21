@@ -51,6 +51,7 @@ export const composeTransactionNode: NodeImplementation<ComposeTransactionNodeIn
       txConfig: input.txConfig,
       txV1Disabled: ctx.txV1Disabled,
       encoding: input.encoding,
+      ...(ctx.includeDiffs ? { includeDiffs: true } : {}),
     })
   },
 }

@@ -37,6 +37,8 @@ import {
 } from './tx-v1'
 import { createRpcConnection } from '../utils/rpc-connection'
 import { isRpcRateLimitedError } from '../utils/rpc-guard'
+import { decodeTransactionBytes, rpcLookupTableResolver } from './tx-decode'
+import { simulateWithDiffs, type BalanceChanges, type DiffResult } from './simulation-diff'
 
 export type RiskLevel = 'low' | 'medium' | 'high'
 
@@ -60,6 +62,10 @@ export interface SimulationResult {
   returnData?: { programId: string; data: string } | null
   /** Codama v2 only: return data decoded with the instruction's `returnData` type. */
   decodedReturnData?: unknown
+  /** Present only when the caller opted in with `includeDiffs: true`. */
+  balanceChanges?: BalanceChanges | null
+  /** Why balanceChanges is null (opt-in only). */
+  balanceChangesUnavailableReason?: string
 }
 
 export interface RemainingAccount {
@@ -149,6 +155,10 @@ export interface BuildTransactionResponse {
   resolvedArgs?: Record<string, unknown>
   /** Set when `simulate: true` and the program returned data (`set_return_data`). */
   simulationReturnData?: { programId: string; data: string } | null
+  /** Present only when `simulate: true` and the caller opted in with `includeDiffs: true`. */
+  balanceChanges?: BalanceChanges | null
+  /** Why balanceChanges is null (opt-in only). */
+  balanceChangesUnavailableReason?: string
 }
 
 export interface AccountInfo {
@@ -634,6 +644,7 @@ async function buildCodamaTx(
   programId: string,
   rpcUrl: string,
   meta: { cluster: ResolvedCluster; rpcUrlHost: string },
+  hooks?: BuildHooks,
 ): Promise<BuildTransactionResponse> {
   const instruction = getCodamaInstruction(idl, instructionName)
   if (!instruction) {
@@ -710,7 +721,7 @@ async function buildCodamaTx(
   let simulationError: unknown | null = null
   let simulationLogs: string[] | null = null
   if (request.simulate) {
-    const sim = await simulateTransactionRpc(rpcUrl, wireBytes)
+    const sim = await (hooks?.simulate ?? simulateTransactionRpc)(rpcUrl, wireBytes)
     simulationError = sim.err
     simulationLogs = sim.logs
   }
@@ -764,6 +775,7 @@ async function buildCodamaV2Tx(
   programId: string,
   rpcUrl: string,
   meta: { cluster: ResolvedCluster; rpcUrlHost: string },
+  hooks?: BuildHooks,
 ): Promise<BuildTransactionResponse> {
   const resolved = await resolveInstructionV2(
     idl,
@@ -803,7 +815,7 @@ async function buildCodamaV2Tx(
   let simulationLogs: string[] | null = null
   let simulationReturnData: { programId: string; data: string } | null = null
   if (request.simulate) {
-    const sim = await simulateTransactionRpc(rpcUrl, wireBytes)
+    const sim = await (hooks?.simulate ?? simulateTransactionRpc)(rpcUrl, wireBytes)
     simulationError = sim.err
     simulationLogs = sim.logs
     simulationReturnData = sim.returnData ?? null
@@ -983,12 +995,71 @@ export async function buildTransaction(
   programId: string,
   rpcUrl: string,
   meta: { cluster: ResolvedCluster; rpcUrlHost: string },
+  options?: DiffOptions,
+): Promise<BuildTransactionResponse> {
+  // Opt-in balance diffs replace only the preflight call; without them nothing below changes.
+  const diff = options?.includeDiffs && request.simulate ? diffSimulator() : null
+  const hooks: BuildHooks | undefined = diff ? { simulate: diff.simulate } : undefined
+  const build = await buildTransactionWith(idl, instructionName, request, programId, rpcUrl, meta, hooks)
+  if (diff) {
+    build.balanceChanges = diff.sink.result?.balanceChanges ?? null
+    const reason = diff.sink.result?.balanceChangesUnavailableReason ?? diff.sink.reason
+    if (reason) build.balanceChangesUnavailableReason = reason
+  }
+  return build
+}
+
+/** Opt-in extras for build / simulate entry points. Omitted → the unchanged default path. */
+export interface DiffOptions {
+  /** Simulate with balance diffs (simulation-diff.ts). Default false. */
+  includeDiffs?: boolean
+}
+
+type SimulateFn = (rpcUrl: string, wireBytes: Uint8Array) => ReturnType<typeof simulateTransactionRpc>
+
+interface BuildHooks {
+  /** Replaces simulateTransactionRpc for the preflight call. */
+  simulate?: SimulateFn
+}
+
+/** RPC calls one opt-in diff may spend: pre-state, simulate (+1 fallback), mint decimals. */
+const DIFF_RPC_BUDGET = 4
+
+/**
+ * A drop-in for simulateTransactionRpc that also captures balance diffs. Same contract: never
+ * throws, RPC failures come back as `{ err: message, logs: [] }`.
+ */
+function diffSimulator(): { simulate: SimulateFn; sink: { result?: DiffResult; reason?: string } } {
+  const sink: { result?: DiffResult; reason?: string } = {}
+  const simulate: SimulateFn = async (rpcUrl, wireBytes) => {
+    let tx
+    try {
+      tx = await decodeTransactionBytes(wireBytes, 'base64', { resolveLookupTables: rpcLookupTableResolver(rpcUrl) })
+    } catch {
+      sink.reason = 'diff_error'
+      return simulateTransactionRpc(rpcUrl, wireBytes)
+    }
+    const r = await simulateWithDiffs(tx, rpcUrl, { budget: { remaining: DIFF_RPC_BUDGET } })
+    sink.result = r
+    return r.simulation
+  }
+  return { simulate, sink }
+}
+
+async function buildTransactionWith(
+  idl: AnchorIDL | CodamaIDL,
+  instructionName: string,
+  request: BuildTransactionRequest,
+  programId: string,
+  rpcUrl: string,
+  meta: { cluster: ResolvedCluster; rpcUrlHost: string },
+  hooks: BuildHooks | undefined,
 ): Promise<BuildTransactionResponse> {
   if (isCodamaV2(idl)) {
-    return buildCodamaV2Tx(idl as unknown as CodamaV2IDL, instructionName, request, programId, rpcUrl, meta)
+    return buildCodamaV2Tx(idl as unknown as CodamaV2IDL, instructionName, request, programId, rpcUrl, meta, hooks)
   }
   if (detectIDLFormat(idl) === 'codama') {
-    return buildCodamaTx(idl as CodamaIDL, instructionName, request, programId, rpcUrl, meta)
+    return buildCodamaTx(idl as CodamaIDL, instructionName, request, programId, rpcUrl, meta, hooks)
   }
 
   const anchorIdl = idl as AnchorIDL
@@ -1070,7 +1141,7 @@ export async function buildTransaction(
   let simulationError: unknown | null = null
   let simulationLogs: string[] | null = null
   if (request.simulate) {
-    const sim = await simulateTransactionRpc(rpcUrl, wireBytes)
+    const sim = await (hooks?.simulate ?? simulateTransactionRpc)(rpcUrl, wireBytes)
     simulationError = sim.err
     simulationLogs = sim.logs
   }
@@ -1128,6 +1199,7 @@ export async function simulateInstruction(
   programId: string,
   rpcUrl: string,
   meta: { cluster: ResolvedCluster; rpcUrlHost: string },
+  options?: DiffOptions,
 ): Promise<SimulationResult> {
   const build = await buildTransaction(
     idl,
@@ -1136,6 +1208,7 @@ export async function simulateInstruction(
     programId,
     rpcUrl,
     meta,
+    options,
   )
   const logs = build.simulationLogs ?? []
   const computeUnits = extractComputeUnits(logs)
@@ -1161,6 +1234,12 @@ export async function simulateInstruction(
     build,
     ...(returnData ? { returnData } : {}),
     ...(decodedReturnData !== undefined ? { decodedReturnData } : {}),
+    ...(options?.includeDiffs
+      ? {
+          balanceChanges: build.balanceChanges ?? null,
+          ...(build.balanceChangesUnavailableReason ? { balanceChangesUnavailableReason: build.balanceChangesUnavailableReason } : {}),
+        }
+      : {}),
   }
 }
 
@@ -1175,7 +1254,9 @@ export async function simulateRawTransaction(
   serializedTx: string,
   encoding: 'base64' | 'base58',
   rpcUrl: string,
-): Promise<{ success: boolean; computeUnits: number | null; logs: string[]; err: unknown | null }> {
+  options?: DiffOptions,
+): Promise<RawSimulationResult> {
+  if (options?.includeDiffs) return simulateRawTransactionWithDiffs(serializedTx, encoding, rpcUrl)
   let wireBytes: Uint8Array
   if (encoding === 'base64') {
     const binary = atob(serializedTx)
@@ -1190,6 +1271,39 @@ export async function simulateRawTransaction(
     computeUnits: extractComputeUnits(logs),
     logs,
     err,
+  }
+}
+
+export interface RawSimulationResult {
+  success: boolean
+  computeUnits: number | null
+  logs: string[]
+  err: unknown | null
+  /** Present only when the caller opted in with `includeDiffs: true`. */
+  balanceChanges?: BalanceChanges | null
+  balanceChangesUnavailableReason?: string
+}
+
+/** Opt-in path of simulateRawTransaction: same result fields plus balance diffs. */
+async function simulateRawTransactionWithDiffs(serializedTx: string, encoding: 'base64' | 'base58', rpcUrl: string): Promise<RawSimulationResult> {
+  let wireBytes: Uint8Array
+  if (encoding === 'base64') {
+    const binary = atob(serializedTx)
+    wireBytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) wireBytes[i] = binary.charCodeAt(i)
+  } else {
+    wireBytes = base58Decode(serializedTx)
+  }
+  const diff = diffSimulator()
+  const { err, logs } = await diff.simulate(rpcUrl, wireBytes)
+  const reason = diff.sink.result?.balanceChangesUnavailableReason ?? diff.sink.reason
+  return {
+    success: err === null,
+    computeUnits: extractComputeUnits(logs),
+    logs,
+    err,
+    balanceChanges: diff.sink.result?.balanceChanges ?? null,
+    ...(reason ? { balanceChangesUnavailableReason: reason } : {}),
   }
 }
 
@@ -1296,6 +1410,8 @@ export interface ComposeTransactionRequest {
    * wallets/tools (Squads, Phantom deep links, Solana Explorer inspector) that take base58.
    */
   encoding?: 'base64' | 'base58'
+  /** Opt-in: simulate each transaction with balance diffs (simulation-diff.ts). Default false. */
+  includeDiffs?: boolean
 }
 
 export interface ComposedTransaction {
@@ -1312,7 +1428,7 @@ export interface ComposedTransaction {
    * transaction — see the ComposeTransactionResponse doc comment for why this
    * is a subset of the full SimulationResult shape.
    */
-  simulation?: Pick<SimulationResult, 'success' | 'computeUnits' | 'logs' | 'err'>
+  simulation?: Pick<SimulationResult, 'success' | 'computeUnits' | 'logs' | 'err' | 'balanceChanges' | 'balanceChangesUnavailableReason'>
 }
 
 export interface ComposeTransactionResponse {
@@ -1592,7 +1708,9 @@ export async function composeTransaction(request: ComposeTransactionRequest): Pr
       }
     }
     if (request.simulate !== false) {
-      entry.simulation = await simulateRawTransaction(unsignedTransaction, 'base64', request.rpcUrl)
+      entry.simulation = request.includeDiffs
+        ? await simulateRawTransaction(unsignedTransaction, 'base64', request.rpcUrl, { includeDiffs: true })
+        : await simulateRawTransaction(unsignedTransaction, 'base64', request.rpcUrl)
     }
     transactions.push(entry)
   }

@@ -41,6 +41,11 @@ export interface NodeContext {
   txVersion?: 'legacy' | 'v0' | 'v1'
   /** TX_V1_DISABLED kill switch, forwarded so nodes can refuse txVersion "v1" without a redeploy. */
   txV1Disabled?: boolean
+  /**
+   * Run-level opt-in: `solana.compose_transaction` simulates with balance diffs
+   * (simulation-diff.ts). Unset = default behavior, no extra RPC calls.
+   */
+  includeDiffs?: boolean
 }
 
 /**

@@ -119,3 +119,52 @@ export const buildRateLimit = rateLimiter({
   windowSec: 60,
   prefix: 'rl:build',
 })
+
+/** Preset: transaction explain — 5 req/min (decode + simulate + diff + IDL lookups per call). */
+export const explainRateLimit = rateLimiter({
+  limit: 5,
+  windowSec: 60,
+  prefix: 'rl:explain',
+})
+
+type KvCounter = {
+  get: (k: string) => Promise<string | null>
+  put: (k: string, v: string, o?: { expirationTtl?: number }) => Promise<void>
+}
+
+/** Balance-diff requests (`includeDiffs: true`) — 60 per minute per caller, on every endpoint. */
+export const DIFF_RATE_LIMIT = { limit: 60, windowSec: 60, prefix: 'rl:diff' } as const
+
+/**
+ * Consume one unit of a KV-backed budget outside the middleware chain — for limits that depend
+ * on the request body (e.g. `includeDiffs`) or that MCP tools apply per call. Same counter
+ * format as rateLimiter(). Fails open (returns true) without KV or on KV errors.
+ */
+export async function consumeRateLimit(
+  cache: KvCounter | undefined | null,
+  identifier: string,
+  opts: { limit: number; windowSec: number; prefix: string },
+  waitUntil?: (p: Promise<unknown>) => void,
+): Promise<boolean> {
+  if (!cache) return true
+  const key = `${opts.prefix}:${identifier}`
+  try {
+    const raw = await cache.get(key)
+    const now = Date.now()
+    let entry: RateLimitEntry = raw ? (JSON.parse(raw) as RateLimitEntry) : { count: 0, resetAt: now + opts.windowSec * 1000 }
+    if (now > entry.resetAt) entry = { count: 0, resetAt: now + opts.windowSec * 1000 }
+    entry.count++
+    if (entry.count > opts.limit) return false
+    const put = cache.put(key, JSON.stringify(entry), { expirationTtl: opts.windowSec + 10 }).catch(() => {})
+    if (waitUntil) waitUntil(put)
+    else await put
+    return true
+  } catch {
+    return true
+  }
+}
+
+/** Caller identity used by the KV rate limiters (IP). */
+export function clientIdentifier(headers: { get(name: string): string | null | undefined }): string {
+  return headers.get('CF-Connecting-IP') || headers.get('X-Forwarded-For') || 'unknown'
+}

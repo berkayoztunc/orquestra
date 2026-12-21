@@ -13,6 +13,7 @@ import { listFlows, getFlowMetadata } from '../services/flow-catalog'
 import { cachePlan, estimateFlow } from '../services/flow-estimator'
 import { TxOptionError, validateTxOptions, isTxV1Disabled } from '../services/tx-v1'
 import { rpcErrorResponse } from '../middleware/error-handler'
+import { consumeRateLimit, clientIdentifier, DIFF_RATE_LIMIT } from '../middleware/rate-limit'
 
 registerAllNodes()
 
@@ -185,7 +186,7 @@ app.post('/', ingestKeyMiddleware, async (c) => {
 app.post('/:slug/estimate', async (c) => {
   const slug = c.req.param('slug')
   try {
-    type EstimateBody = { inputs?: Record<string, unknown>; network?: string; rpcUrlOverride?: string; txVersion?: string }
+    type EstimateBody = { inputs?: Record<string, unknown>; network?: string; rpcUrlOverride?: string; txVersion?: string; includeDiffs?: boolean }
     const body = await c.req.json<EstimateBody>().catch((): EstimateBody => ({ inputs: {} }))
 
     const { rpcUrl } = resolveSolanaRpcUrl({
@@ -195,9 +196,20 @@ app.post('/:slug/estimate', async (c) => {
     })
     // Opt-in run-level transaction format; invalid values / kill switch → 400 (invalid_input).
     const tx = validateTxOptions({ txVersion: body.txVersion, env: c.env })
+    // Opt-in balance diffs share the 60/min diff budget; over budget the run proceeds without them.
+    const diffsRequested = body.includeDiffs === true
+    const diffsAllowed = diffsRequested
+      ? await consumeRateLimit(
+          c.env.CACHE,
+          clientIdentifier(c.req.raw.headers),
+          DIFF_RATE_LIMIT,
+          c.executionCtx?.waitUntil ? (p) => c.executionCtx.waitUntil(p) : undefined,
+        )
+      : false
     const ctx: NodeContext = {
       db: c.env.DB, cache: c.env.CACHE, idls: c.env.IDLS, rpcUrl,
       txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(c.env),
+      ...(diffsAllowed ? { includeDiffs: true } : {}),
     }
 
     const outcome = await estimateFlow(c.env.DB, ctx, slug, body.inputs ?? {})
@@ -243,7 +255,12 @@ app.post('/:slug/estimate', async (c) => {
       )
     }
 
-    return c.json({ ok: true, watermark: 'estimate', outputs: result.nodeOutputs })
+    return c.json({
+      ok: true,
+      watermark: 'estimate',
+      outputs: result.nodeOutputs,
+      ...(diffsRequested && !diffsAllowed ? { balanceChangesUnavailableReason: 'diff_rate_limited' } : {}),
+    })
   } catch (err) {
     const rpcError = rpcErrorResponse(c, err)
     if (rpcError) return rpcError

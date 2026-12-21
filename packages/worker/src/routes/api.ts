@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { authMiddleware, optionalAuthMiddleware } from '../middleware/auth'
-import { buildRateLimit } from '../middleware/rate-limit'
+import { buildRateLimit, explainRateLimit, consumeRateLimit, clientIdentifier, DIFF_RATE_LIMIT } from '../middleware/rate-limit'
 import { invalidateCache } from '../middleware/cache'
 import { getInstruction, detectIDLFormat } from '../services/idl-parser'
 import type { AnchorIDL, CodamaIDL } from '../services/idl-parser'
@@ -28,6 +28,10 @@ import { validateTxOptions, TxOptionError } from '../services/tx-v1'
 import { idlProvenance, provenanceBanner, latestIdlSource, NOT_MANUAL_IDL_SQL, parseSecure, SECURE_FALSE_HINT } from '../services/idl-provenance'
 import { rpcErrorResponse } from '../middleware/error-handler'
 import { getIdlStaleness } from '../services/idl-staleness'
+import { explainTransaction } from '../services/tx-explainer'
+import { TxDecodeError } from '../services/tx-decode'
+import { fetchIDLByProgramId } from '../services/idl-fetch'
+import { inspectSolanaEntity } from '../services/solana-explorer'
 
 function getCurrentTimestamp(): string {
   return new Date().toISOString()
@@ -1018,6 +1022,8 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
       remainingAccounts?: Array<{ pubkey: string; isSigner?: boolean; isWritable?: boolean }>
       /** OPTIONAL, Codama v2 only: named remaining-account groups declared by the instruction. */
       namedRemainingAccounts?: Record<string, Array<string | { pubkey: string; isSigner?: boolean; isWritable?: boolean }>>
+      /** OPTIONAL, with simulate: also return balance changes (SOL / tokens / created / closed). Default false. */
+      includeDiffs?: boolean
     }>()
 
     if (!body.accounts || !body.args || !body.feePayer) {
@@ -1071,6 +1077,7 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
     })
 
     setBlockhashCacheDisabled((c.env as any)?.BLOCKHASH_CACHE_DISABLED === '1')
+    const diffs = body.simulate === true ? await allowDiffs(c, body.includeDiffs === true) : { include: false, limited: false }
     const result = await buildTransaction(
       data.idl,
       instructionName,
@@ -1089,7 +1096,9 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
       data.programId,
       rpcUrl,
       { cluster, rpcUrlHost: rpcUrlHost(rpcUrl) },
+      diffs.include ? { includeDiffs: true } : undefined,
     )
+    if (diffs.limited) Object.assign(result, { balanceChanges: null, balanceChangesUnavailableReason: 'diff_rate_limited' })
 
     // `provenance.notice` is non-null when this IDL was uploaded manually (no on-chain IDL) — surface it to the signer.
     return c.json({ ...result, provenance: idlProvenance(await latestIdlSource(c.env?.DB, projectId)) })
@@ -2096,7 +2105,7 @@ app.get('/:projectId/idl', optionalAuthMiddleware, async (c) => {
  * Body: { serializedTransaction: string, encoding?: 'base64'|'base58', network?: string, rpcUrl?: string }
  */
 app.post('/tx/simulate', buildRateLimit, async (c) => {
-  let body: { serializedTransaction?: string; encoding?: string; network?: string; rpcUrl?: string }
+  let body: { serializedTransaction?: string; encoding?: string; network?: string; rpcUrl?: string; includeDiffs?: boolean }
   try {
     body = await c.req.json()
   } catch {
@@ -2119,9 +2128,94 @@ app.post('/tx/simulate', buildRateLimit, async (c) => {
       env: c.env,
     })
 
-    const result = await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
+    const diffs = await allowDiffs(c, body.includeDiffs === true)
+    const result = diffs.include
+      ? await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc, { includeDiffs: true })
+      : await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
+    if (diffs.limited) return c.json({ ...result, balanceChanges: null, balanceChangesUnavailableReason: 'diff_rate_limited' })
     return c.json(result)
   } catch (err: any) {
+    const rpcError = rpcErrorResponse(c, err)
+    if (rpcError) return rpcError
+    if (err instanceof RpcUrlNotAllowedError) {
+      return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
+    }
+    return c.json({ error: err.message }, 500)
+  }
+})
+
+/**
+ * Opt-in balance diffs share one budget per caller across every endpoint (DIFF_RATE_LIMIT,
+ * 60/min). Over budget, the request still runs — without diffs.
+ */
+async function allowDiffs(c: any, requested: boolean): Promise<{ include: boolean; limited: boolean }> {
+  if (!requested) return { include: false, limited: false }
+  const ok = await consumeRateLimit(
+    c.env?.CACHE,
+    clientIdentifier(c.req.raw.headers),
+    DIFF_RATE_LIMIT,
+    c.executionCtx?.waitUntil ? (p) => c.executionCtx.waitUntil(p) : undefined,
+  )
+  return ok ? { include: true, limited: false } : { include: false, limited: true }
+}
+
+/**
+ * POST /tx/explain
+ * Decode an unsigned (or signed) transaction — legacy, v0 with lookup tables, or v1 — label every
+ * instruction (built-in programs + public Orquestra IDLs), simulate it with balance diffs, and
+ * return risk signals plus a `signingWarning` to show before anyone signs.
+ *
+ * Body: { serializedTransaction, encoding?: 'auto'|'base64'|'base58', network?, rpcUrl?,
+ *         includeSimulation? (default true), includeDiffs? (default true), vetPrograms? (default false) }
+ * Rate limits: 5/min per IP; diffs also count against the 60/min diff budget.
+ */
+app.post('/tx/explain', explainRateLimit, async (c) => {
+  let body: {
+    serializedTransaction?: string
+    encoding?: string
+    network?: string
+    rpcUrl?: string
+    includeSimulation?: boolean
+    includeDiffs?: boolean
+    vetPrograms?: boolean
+  }
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: 'Invalid JSON body' }, 400)
+  }
+  const { serializedTransaction, encoding = 'auto', network, rpcUrl: rpcUrlOverride } = body
+  if (!serializedTransaction || typeof serializedTransaction !== 'string') {
+    return c.json({ error: 'serializedTransaction (string) is required' }, 400)
+  }
+  if (encoding !== 'auto' && encoding !== 'base64' && encoding !== 'base58') {
+    return c.json({ error: 'encoding must be "auto", "base64" or "base58"' }, 400)
+  }
+
+  try {
+    const { rpcUrl, cluster } = resolveSolanaRpcUrl({
+      network: (network as any) ?? 'mainnet-beta',
+      rpcUrlOverride,
+      env: c.env,
+    })
+    const includeSimulation = body.includeSimulation !== false
+    const diffs = includeSimulation ? await allowDiffs(c, body.includeDiffs !== false) : { include: false, limited: false }
+    const result = await explainTransaction(serializedTransaction, encoding, {
+      rpcUrl,
+      cluster: cluster === 'custom' ? null : cluster,
+      includeSimulation,
+      includeDiffs: diffs.include,
+      diffRateLimited: diffs.limited,
+      vetPrograms: body.vetPrograms === true,
+      inspect: inspectSolanaEntity,
+      resolveIdl: async (programId) => {
+        const f = await fetchIDLByProgramId(programId, c.env as any)
+        return f ? { idl: f.idl, idlSource: f.idlSource, stale: !!f.idlStaleness, projectName: f.projectName } : null
+      },
+    })
+    return c.json(result)
+  } catch (err: any) {
+    if (err instanceof TxDecodeError) return c.json({ error: err.message, code: 'INVALID_TRANSACTION' }, 400)
     const rpcError = rpcErrorResponse(c, err)
     if (rpcError) return rpcError
     if (err instanceof RpcUrlNotAllowedError) {

@@ -575,3 +575,39 @@ function decodeCodamaNode(reader: BorshReader, type: CodamaTypeNode, idl: Codama
       return null
   }
 }
+
+// ────────────────────────────────────────────────────────
+// Instruction data decoding (used by the transaction explainer)
+// ────────────────────────────────────────────────────────
+
+/**
+ * Borsh-decode Anchor instruction arguments from `data`, starting after the discriminator.
+ * Returns the decoded args and how many bytes were consumed.
+ */
+export function deserializeAnchorInstructionArgs(
+  data: Uint8Array,
+  startOffset: number,
+  args: Array<{ name: string; type: unknown }>,
+  idl: AnchorIDL,
+): { args: Record<string, unknown>; end: number } {
+  const reader = new BorshReader(data, startOffset)
+  const out: Record<string, unknown> = {}
+  for (const arg of args) out[arg.name] = decodeValue(reader, arg.type, idl, 0)
+  return { args: out, end: reader.offset }
+}
+
+/**
+ * Borsh-decode Codama (v1) instruction arguments in IDL order — including the discriminator
+ * argument, which is serialized like any other field.
+ */
+export function deserializeCodamaInstructionArgs(
+  data: Uint8Array,
+  startOffset: number,
+  args: Array<{ name: string; type: CodamaTypeNode }>,
+  idl: CodamaIDL,
+): { args: Record<string, unknown>; end: number } {
+  const reader = new BorshReader(data, startOffset)
+  const out: Record<string, unknown> = {}
+  for (const arg of args) out[arg.name] = decodeCodamaNode(reader, arg.type, idl, 0)
+  return { args: out, end: reader.offset }
+}

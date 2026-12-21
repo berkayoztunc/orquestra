@@ -20,6 +20,7 @@
  *  12. get_squads_multisig    — read a Squads v4 multisig (members, threshold, vault)
  *  13. propose_to_squads      — wrap a transaction into a Squads v4 proposal
  *  14. inspect_entity         — Solana Explorer's decoded view of any address or signature
+ *  15. explain_transaction    — decode + label + simulate an unsigned transaction; risk signals before signing
  *
  * Flow Engine (registered from routes/flow-mcp.ts via registerFlowTools):
  *   list_flows, get_flow_metadata, estimate_flow, get_flow_schema, validate_flow,
@@ -60,6 +61,10 @@ import { PROGRAM_ACCOUNTS_SELECTOR_ERROR, hasProgramAccountsSelector } from '../
 import { validateTxOptions, describeWireFormat, isTxV1Disabled } from '../services/tx-v1'
 import { inspectSolanaEntity } from '../services/solana-explorer'
 import { registerFlowTools } from './flow-mcp'
+import { explainTransaction, renderExplainMarkdown, renderBalanceChangesMarkdown, balanceWarningLines } from '../services/tx-explainer'
+import { TxDecodeError } from '../services/tx-decode'
+import { fetchIDLByProgramId } from '../services/idl-fetch'
+import { consumeRateLimit, clientIdentifier, DIFF_RATE_LIMIT } from '../middleware/rate-limit'
 import { provenanceBanner, latestIdlSource, NOT_MANUAL_IDL_SQL, parseSecure, SECURE_FALSE_HINT } from '../services/idl-provenance'
 
 // ── Env type (re-declared per project convention) ────────────────────────────
@@ -210,6 +215,38 @@ const buildInstructionSchema = {
   namedRemainingAccounts: namedRemainingAccountsSchema,
 }
 
+const includeDiffsSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    'Optional, default false. Also return balance changes: SOL and token deltas per account (fee shown separately), ' +
+      'created/closed accounts and owner changes, plus a warning when ≥ 5 SOL or ≥ 100 USDC leaves the signer. ' +
+      'Costs extra RPC calls; limited to 60 diff requests per minute.',
+  )
+
+const explainTransactionSchema = {
+  serializedTransaction: z
+    .string()
+    .min(1)
+    .max(8192)
+    .describe('Unsigned (or signed) Solana wire transaction: legacy, v0 (lookup tables are resolved) or v1. base64 or base58.'),
+  encoding: z.enum(['auto', 'base64', 'base58']).default('auto').describe('Encoding of serializedTransaction. Default auto-detect.'),
+  network: z
+    .enum(['mainnet-beta', 'devnet', 'testnet'])
+    .optional()
+    .describe('Solana cluster for lookup tables and simulation. Defaults to mainnet-beta.'),
+  rpcUrl: z
+    .string()
+    .optional()
+    .describe('Optional full RPC URL override. Must be an https URL on an allowlisted RPC provider.'),
+  includeSimulation: z.boolean().default(true).describe('Simulate the transaction (sigVerify off, blockhash replaced). Default true.'),
+  includeDiffs: z.boolean().default(true).describe('With simulation: compute balance changes. Default true.'),
+  vetPrograms: z
+    .boolean()
+    .default(false)
+    .describe('Also check up to 5 non-built-in programs with Solana Explorer (verified build, upgrade authority). Adds up to 5s. Default false.'),
+}
+
 const simulateInstructionSchema = {
   secure: secureSchema,
   projectId: z.string().describe('The orquestra project ID'),
@@ -229,6 +266,7 @@ const simulateInstructionSchema = {
   txConfig: txConfigSchema,
   remainingAccounts: remainingAccountsSchema,
   namedRemainingAccounts: namedRemainingAccountsSchema,
+  includeDiffs: includeDiffsSchema,
 }
 
 const derivePdaSchema = {
@@ -327,6 +365,7 @@ const simulateTransactionSchema = {
     .string()
     .optional()
     .describe('Optional full RPC URL override (e.g. Helius). Takes precedence over network. Must be an https URL on an allowlisted RPC provider (api.*.solana.com, helius-rpc.com, quiknode.pro, rpcpool.com).'),
+  includeDiffs: includeDiffsSchema,
 }
 
 const squadsNetworkFields = {
@@ -396,9 +435,17 @@ const proposeToSquadsSchema = {
 
 // ── MCP server factory ────────────────────────────────────────────────────────
 
-function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): McpServer {
+function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, clientId = 'unknown'): McpServer {
   setBlockhashCacheDisabled(env.BLOCKHASH_CACHE_DISABLED === '1')
   const server = new McpServer({ name: 'orquestra', version: '1.0.0' })
+  const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p)
+
+  /** Opt-in balance diffs: 60/min per caller (shared with REST). Over budget → run without diffs. */
+  const allowDiffs = async (requested: boolean | undefined): Promise<{ include: boolean; limited: boolean }> => {
+    if (!requested) return { include: false, limited: false }
+    const ok = await consumeRateLimit(env.CACHE, clientId, DIFF_RATE_LIMIT, waitUntil)
+    return ok ? { include: true, limited: false } : { include: false, limited: true }
+  }
 
   // ── Tool 1: search_programs ──────────────────────────────────────────────────
 
@@ -776,7 +823,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
     'simulate_instruction',
     'Preflight an instruction against the Solana RPC without signing. Builds the transaction internally (same as build_instruction), runs simulateTransaction with sigVerify=false, and returns success/failure, compute units, raw logs, and a decoded Anchor error (when the on-chain log matches the IDL `errors[]` table). Use this BEFORE asking the user to sign — it catches missing seeds, bad account states, and program-side guards without any wallet involvement.',
     simulateInstructionSchema,
-    async ({ secure, projectId, instruction, accounts, args, feePayer, network, rpcUrl, txVersion, txConfig, remainingAccounts, namedRemainingAccounts }) => {
+    async ({ secure, projectId, instruction, accounts, args, feePayer, network, rpcUrl, txVersion, txConfig, remainingAccounts, namedRemainingAccounts, includeDiffs }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.simulate_instruction, projectId })
         const tx = validateTxOptions({ txVersion, txConfig, env })
@@ -797,6 +844,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           env,
         })
 
+        const diffs = await allowDiffs(includeDiffs)
         const sim = await simulateInstruction(
           data.idl,
           instruction,
@@ -812,9 +860,11 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           data.programId,
           resolvedRpc,
           { cluster, rpcUrlHost: rpcUrlHost(resolvedRpc) },
+          diffs.include ? { includeDiffs: true } : undefined,
         )
 
         const lines = [
+          ...balanceWarningLines(sim.balanceChanges),
           `**Simulation: \`${instruction}\` on ${data.projectName}**`,
           '',
           `Result: ${sim.success ? '✅ success' : '❌ failure'}`,
@@ -838,6 +888,8 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           lines.push('', `**Return data** (program \`${sim.returnData.programId}\`, base64): \`${sim.returnData.data}\``)
           if (sim.decodedReturnData !== undefined) lines.push(`Decoded: \`${JSON.stringify(sim.decodedReturnData)}\``)
         }
+        if (diffs.include) lines.push(...renderBalanceChangesMarkdown(sim.balanceChanges, sim.balanceChangesUnavailableReason))
+        if (diffs.limited) lines.push('', 'Balance changes skipped: diff rate limit (60/min) reached.')
         if (sim.logs.length > 0) {
           lines.push('', '**RPC logs:**', ...sim.logs.map((l) => `  ${l}`))
         }
@@ -1374,7 +1426,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
     '(e.g. with a custom 1-byte discriminator) and you need preflight validation. ' +
     'Returns success/failure, compute units consumed, and the raw RPC logs.',
     simulateTransactionSchema,
-    async ({ serializedTransaction, encoding, network, rpcUrl }) => {
+    async ({ serializedTransaction, encoding, network, rpcUrl, includeDiffs }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.simulate_transaction })
 
@@ -1384,9 +1436,13 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
           env,
         })
 
-        const result = await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
+        const diffs = await allowDiffs(includeDiffs)
+        const result = diffs.include
+          ? await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc, { includeDiffs: true })
+          : await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
 
         const lines = [
+          ...balanceWarningLines(result.balanceChanges),
           `**Raw Transaction Simulation**`,
           '',
           `Result: ${result.success ? '\u2705 success' : '\u274c failure'}`,
@@ -1397,6 +1453,8 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
         if (!result.success) {
           lines.push('**Error:**', `Raw: ${JSON.stringify(result.err)}`)
         }
+        if (diffs.include) lines.push(...renderBalanceChangesMarkdown(result.balanceChanges, result.balanceChangesUnavailableReason))
+        if (diffs.limited) lines.push('', 'Balance changes skipped: diff rate limit (60/min) reached.')
         if (result.logs.length > 0) {
           lines.push('', '**RPC logs:**', ...result.logs.map((l) => `  ${l}`))
         }
@@ -1582,8 +1640,64 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string): 
     },
   )
 
+  server.tool(
+    'explain_transaction',
+    'Explain an unsigned Solana transaction BEFORE anyone signs it. Decodes legacy / v0 (lookup tables resolved) / v1 ' +
+      'transactions, labels every instruction (System, Token, Token-2022, ATA, ComputeBudget, Memo, BPF Loader built in; ' +
+      'other programs via public Orquestra IDLs), simulates it (no signature needed) and returns balance changes, inner ' +
+      'instructions (CPI), a decoded program error, per-program provenance and risk signals (token approvals, authority ' +
+      'changes, account closes to third parties, owner changes, unknown programs, unverified IDLs, high-value outflows). ' +
+      'If the response starts with a ⚠️ warning, SHOW IT TO THE USER and get explicit confirmation before any signing. ' +
+      'Instruction names from unverified IDLs are labels only, never proof of safety. Limited to 5 calls per minute.',
+    explainTransactionSchema,
+    async ({ serializedTransaction, encoding, network, rpcUrl, includeSimulation, includeDiffs, vetPrograms }) => {
+      try {
+        incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.explain_transaction })
+        const allowed = await consumeRateLimit(env.CACHE, clientId, { limit: 5, windowSec: 60, prefix: 'rl:explain' }, waitUntil)
+        if (!allowed) {
+          return { isError: true, content: [{ type: 'text', text: 'Rate limit exceeded: explain_transaction allows 5 calls per minute. Retry in 60s.' }] }
+        }
+        const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({
+          network: network ?? 'mainnet-beta',
+          rpcUrlOverride: rpcUrl,
+          env,
+        })
+        const diffs = includeSimulation !== false ? await allowDiffs(includeDiffs !== false) : { include: false, limited: false }
+        const result = await explainTransaction(serializedTransaction, encoding ?? 'auto', {
+          rpcUrl: resolvedRpc,
+          cluster: cluster === 'custom' ? null : cluster,
+          includeSimulation: includeSimulation !== false,
+          includeDiffs: diffs.include,
+          diffRateLimited: diffs.limited,
+          vetPrograms: vetPrograms === true,
+          inspect: inspectSolanaEntity,
+          resolveIdl: async (programId) => {
+            const f = await fetchIDLByProgramId(programId, env)
+            return f ? { idl: f.idl, idlSource: f.idlSource, stale: !!f.idlStaleness, projectName: f.projectName } : null
+          },
+        })
+        const summary = {
+          riskLevel: result.risk.level,
+          signingWarning: result.signingWarning,
+          simulationSuccess: result.simulation.success,
+          decodedError: result.decodedError,
+          instructions: result.instructions.map((ix) => ({ index: ix.index, programId: ix.programId, name: ix.name, nameTrust: ix.nameTrust })),
+        }
+        return {
+          content: [
+            { type: 'text', text: renderExplainMarkdown(result) },
+            { type: 'text', text: '```json\n' + JSON.stringify(summary, null, 2) + '\n```' },
+          ],
+        }
+      } catch (err: any) {
+        if (err instanceof TxDecodeError) return { isError: true, content: [{ type: 'text', text: `Invalid transaction: ${err.message}` }] }
+        return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
+      }
+    },
+  )
+
   // ── Flow Engine: find/run published flows, author/test/publish new ones ──────
-  registerFlowTools(server, env, ctx)
+  registerFlowTools(server, env, ctx, clientId)
 
   return server
 }
@@ -1605,7 +1719,7 @@ export async function handleMcpRequest(
 ): Promise<Response> {
   // Read optional scope key from the X-Scope-Key header
   const scopeKey = request.headers.get('X-Scope-Key') ?? undefined
-  const server = createServer(env, ctx, scopeKey)
+  const server = createServer(env, ctx, scopeKey, clientIdentifier(request.headers))
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     // No sessionIdGenerator → stateless mode: no session headers, no auth requirement

@@ -97,3 +97,26 @@ async function fetchIDLUncached(projectId: string, env: IdlFetchEnv): Promise<Fe
     return null
   }
 }
+
+// program_id → project id (null = no project). Program ids are globally unique (migration 005).
+const programIdMemo = new MemoCache<{ projectId: string | null }>(500, 60_000)
+
+/**
+ * Resolve a Solana program id to its PUBLIC Orquestra IDL. Visibility is enforced by
+ * fetchIDL (getVisibleProject): a private project resolves to null, never leaks.
+ * Negative lookups are memoized too, so unknown programs cost one D1 query per minute.
+ */
+export async function fetchIDLByProgramId(programId: string, env: IdlFetchEnv): Promise<FetchedIDL | null> {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(programId)) return null
+  let hit = programIdMemo.get(programId)
+  if (!hit) {
+    const row = (await env.DB?.prepare('SELECT id FROM projects WHERE program_id = ? LIMIT 1').bind(programId).first()) as
+      | { id: string }
+      | null
+      | undefined
+    hit = { projectId: row?.id ?? null }
+    programIdMemo.set(programId, hit)
+  }
+  if (!hit.projectId) return null
+  return fetchIDL(hit.projectId, env)
+}

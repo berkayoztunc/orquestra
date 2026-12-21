@@ -1,12 +1,12 @@
 ---
 name: orquestra-mcp-tools
 description: |
-  Reference for the Orquestra MCP tools (one server, 21 tools) — parameters, return shapes,
+  Reference for the Orquestra MCP tools (one server, 22 tools) — parameters, return shapes,
   and usage examples. Use when calling any Orquestra MCP tool directly, debugging
   tool responses, or understanding what inputs each tool requires.
   Triggers: "orquestra tool", "search_programs", "list_instructions", "build_instruction",
   "list_pda_accounts", "derive_pda", "read_llms_txt", "get_ai_analysis",
-  "simulate_instruction", "inspect_entity", "list_flows", "estimate_flow",
+  "simulate_instruction", "inspect_entity", "explain_transaction", "list_flows", "estimate_flow",
   "propose_to_squads", "mcp tool params", "what does this tool return",
   "tool not working", "tool input schema", "orquestra api tool".
 ---
@@ -193,6 +193,25 @@ Solana Explorer MCP).
 Returns `{ entity: { kind, ... }, errors }`. For a program: `upgradeable`,
 `upgrade_authority`, `verification.status` (verified build + repo), `security_metadata`,
 `idl.source`, `multisig`. Use it to vet a program before building against it.
+
+## 10. `explain_transaction`
+
+Decode, label and simulate an unsigned transaction (legacy / v0 / v1) before signing.
+
+```json
+{ "serializedTransaction": "<base64 or base58>", "encoding": "auto", "network": "mainnet-beta",
+  "includeSimulation": true, "includeDiffs": true, "vetPrograms": false }
+```
+
+Returns Markdown + a JSON summary (`riskLevel`, `signingWarning`, `simulationSuccess`,
+`decodedError`, instructions with `nameTrust`). If the text starts with `> ⚠️`, show that
+warning to the user and get explicit confirmation before signing: it fires on high risk
+(token approve, authority change, close to a third party, owner change...) or when ≥ 5 SOL /
+≥ 100 USDC leaves the signer. `nameTrust: unverified` names come from a manually uploaded
+or stale IDL — labels only. 5 calls/min.
+
+`simulate_instruction`, `simulate_transaction`, `estimate_flow`, `simulate_flow` take
+`includeDiffs: true` (default false) for balance changes; 60 diff requests/min.
 
 ## More tools on the same server
 

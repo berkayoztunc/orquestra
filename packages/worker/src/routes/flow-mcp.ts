@@ -45,6 +45,7 @@ import { verifyIngestKey } from '../middleware/auth'
 import { resolveSolanaRpcUrl, RpcUrlNotAllowedError } from '../utils/solana-rpc'
 import { incrementEvent, EVENT_TYPE, MCP_TOOL } from '../services/analytics'
 import { TxOptionError, validateTxOptions, isTxV1Disabled } from '../services/tx-v1'
+import { consumeRateLimit, clientIdentifier, DIFF_RATE_LIMIT } from '../middleware/rate-limit'
 
 registerAllNodes()
 
@@ -162,6 +163,10 @@ const estimateFlowSchema = {
   network: z.enum(['mainnet-beta', 'devnet', 'testnet']).optional().describe('Solana cluster. Defaults to mainnet-beta.'),
   rpcUrl: z.string().optional().describe('Optional full RPC URL override. Takes precedence over network. Must be an https URL on an allowlisted RPC provider (api.*.solana.com, helius-rpc.com, quiknode.pro, rpcpool.com).'),
   txVersion: txVersionSchema,
+  includeDiffs: z
+    .boolean()
+    .optional()
+    .describe('Optional, default false. Simulate with balance changes (SOL/token deltas, created/closed accounts, ≥ 5 SOL / ≥ 100 USDC outflow warnings). 60 diff requests per minute.'),
 }
 
 const validateFlowSchema = {
@@ -182,6 +187,10 @@ const simulateFlowSchema = {
     .describe('Solana cluster for resolver/simulation RPC calls. Defaults to mainnet-beta.'),
   rpcUrl: z.string().optional().describe('Optional full RPC URL override. Takes precedence over network. Must be an https URL on an allowlisted RPC provider (api.*.solana.com, helius-rpc.com, quiknode.pro, rpcpool.com).'),
   txVersion: txVersionSchema,
+  includeDiffs: z
+    .boolean()
+    .optional()
+    .describe('Optional, default false. Simulate with balance changes (SOL/token deltas, created/closed accounts, ≥ 5 SOL / ≥ 100 USDC outflow warnings). 60 diff requests per minute.'),
 }
 
 const publishFlowSchema = {
@@ -203,7 +212,10 @@ const publishFlowSchema = {
  * Registers the 7 Flow Engine tools on `server`. Used by the legacy flows-only
  * server below (/flow/mcp) and by the unified Orquestra MCP (/mcp).
  */
-export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: ExecutionContext): void {
+export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: ExecutionContext, clientId = 'unknown'): void {
+  /** Opt-in balance diffs: 60/min per caller (shared with REST and /mcp). Over budget → run without diffs. */
+  const allowDiffs = async (requested: boolean | undefined): Promise<boolean> =>
+    requested ? consumeRateLimit(env.CACHE as any, clientId, DIFF_RATE_LIMIT, (p) => ctx.waitUntil(p)) : false
 
   server.tool(
     'list_flows',
@@ -254,13 +266,14 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
       'the transaction an agent is looking for — use it once you have picked a flow and know its ' +
       '`inputs` (from get_flow_metadata).',
     estimateFlowSchema,
-    async ({ slug, inputs, network, rpcUrl, txVersion }) => {
+    async ({ slug, inputs, network, rpcUrl, txVersion, includeDiffs }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.estimate_flow })
 
         const { rpcUrl: resolvedRpc } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
         const tx = validateTxOptions({ txVersion, env })
-        const nodeCtx: NodeContext = { db: env.DB, cache: env.CACHE, idls: env.IDLS, rpcUrl: resolvedRpc, txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(env) }
+        const diffs = await allowDiffs(includeDiffs)
+        const nodeCtx: NodeContext = { db: env.DB, cache: env.CACHE, idls: env.IDLS, rpcUrl: resolvedRpc, txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(env), ...(diffs ? { includeDiffs: true } : {}) }
 
         const outcome = await estimateFlow(env.DB, nodeCtx, slug, inputs ?? {})
         if (!outcome.ok) {
@@ -288,7 +301,16 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
           return { isError: true, content: [{ type: 'text', text: lines.join('\n') }] }
         }
 
-        const lines = ['**Run succeeded.** Watermark: `estimate` — no payment, nothing signed/submitted.', '', 'Outputs:', '```json', JSON.stringify(result.nodeOutputs, null, 2), '```']
+        const lines = [
+          ...highValueWarningLines(result.nodeOutputs),
+          '**Run succeeded.** Watermark: `estimate` — no payment, nothing signed/submitted.',
+          ...(includeDiffs && !diffs ? ['Balance changes skipped: diff rate limit (60/min) reached.'] : []),
+          '',
+          'Outputs:',
+          '```json',
+          JSON.stringify(result.nodeOutputs, null, 2),
+          '```',
+        ]
         return { content: [{ type: 'text', text: lines.join('\n') }] }
       } catch (err) {
         return systemErrorContent('estimate_flow', err)
@@ -347,7 +369,7 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
       'instruction(s) from the live IDL, composes and simulates the transaction. Nothing is published, no ' +
       'payment involved. Use this to prove a flow actually works before publish_flow.',
     simulateFlowSchema,
-    async ({ fdl, inputs, network, rpcUrl, txVersion }) => {
+    async ({ fdl, inputs, network, rpcUrl, txVersion, includeDiffs }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.simulate_flow })
         const compiled = await compile(fdl as unknown as FlowDocument)
@@ -358,7 +380,8 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
 
         const { rpcUrl: resolvedRpc } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
         const tx = validateTxOptions({ txVersion, env })
-        const nodeCtx: NodeContext = { db: env.DB, cache: env.CACHE, idls: env.IDLS, rpcUrl: resolvedRpc, txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(env) }
+        const diffs = await allowDiffs(includeDiffs)
+        const nodeCtx: NodeContext = { db: env.DB, cache: env.CACHE, idls: env.IDLS, rpcUrl: resolvedRpc, txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(env), ...(diffs ? { includeDiffs: true } : {}) }
         const startedAt = Date.now()
         const result = await run(compiled.plan, inputs ?? {}, nodeCtx)
         const latencyMs = Date.now() - startedAt
@@ -454,10 +477,28 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
 
 }
 
-function createFlowServer(env: FlowMcpBindings, ctx: ExecutionContext): McpServer {
+function createFlowServer(env: FlowMcpBindings, ctx: ExecutionContext, clientId: string): McpServer {
   const server = new McpServer({ name: 'orquestra-flows', version: '1.0.0' })
-  registerFlowTools(server, env, ctx)
+  registerFlowTools(server, env, ctx, clientId)
   return server
+}
+
+/** `> ⚠️ ...` lines for high-value outflow warnings found in any node's balanceChanges. */
+function highValueWarningLines(nodeOutputs: unknown): string[] {
+  const out: string[] = []
+  const walk = (v: unknown, depth: number): void => {
+    if (!v || typeof v !== 'object' || depth > 8) return
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1)
+      return
+    }
+    const o = v as Record<string, unknown>
+    const bc = o.balanceChanges as { warnings?: Array<{ code?: string; message?: string }> } | null | undefined
+    for (const w of bc?.warnings ?? []) if (w.code === 'high_value_outflow' && w.message) out.push(`> ⚠️ ${w.message}`)
+    for (const [k, x] of Object.entries(o)) if (k !== 'balanceChanges') walk(x, depth + 1)
+  }
+  walk(nodeOutputs, 0)
+  return out.length ? [...out, ''] : []
 }
 
 // ── Request handler ─────────────────────────────────────────────────────────
@@ -467,7 +508,7 @@ export async function handleFlowMcpRequest(
   env: FlowMcpBindings,
   ctx: ExecutionContext,
 ): Promise<Response> {
-  const server = createFlowServer(env, ctx)
+  const server = createFlowServer(env, ctx, clientIdentifier(request.headers))
 
   const transport = new WebStandardStreamableHTTPServerTransport({
     // No sessionIdGenerator → stateless mode: no session headers, no auth requirement

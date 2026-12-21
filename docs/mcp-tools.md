@@ -14,7 +14,7 @@ http://localhost:8787/mcp
 
 Only public projects are available through MCP. Private projects are not exposed.
 
-This one server carries every Orquestra tool (21): program discovery and transaction building,
+This one server carries every Orquestra tool (22): program discovery and transaction building,
 Squads proposals, `inspect_entity` (Solana Explorer), and the Flow Engine tools. The Flow Engine
 tools used to need a second connection to `/flow/mcp`. That endpoint still works (flow tools only,
 server name `orquestra-flows`) for existing configs, but it is no longer documented. Configure
@@ -350,6 +350,44 @@ verified-build status (repo, hash), security.txt, IDL source (PMP or Anchor) and
 upgrade authority is a multisig. Token mints include supply, decimals, authorities and Token-2022
 extensions. Signatures return slot, fee, status, signers and instructions decoded through on-chain
 IDLs. Unknown accounts owned by a program with an on-chain IDL come back decoded.
+
+### `explain_transaction`
+
+Explain an unsigned (or signed) transaction before anyone signs it. Services:
+`packages/worker/src/services/tx-explainer.ts` (orchestration, built-in decoders, risk),
+`tx-decode.ts` (legacy / v0 / v1 decode, lookup tables in one `getMultipleAccounts`),
+`simulation-diff.ts` (balance diffs), `tx-error-decoder.ts` (error of the failing program, CPI-aware).
+REST: `POST /api/tx/explain` (same inputs).
+
+Inputs:
+
+- `serializedTransaction` - base64 or base58 wire bytes (max 4096 bytes)
+- `encoding` - `auto` (default), `base64`, `base58`
+- `network` / `rpcUrl` - as in `simulate_transaction`
+- `includeSimulation` (default true), `includeDiffs` (default true), `vetPrograms` (default false: Solana Explorer check of up to 5 programs, 5 s cap)
+
+Returns Markdown (a `⚠️` signing warning first, when there is one) plus a JSON summary. The REST
+response carries the full result: instructions (`name`, `args`, named accounts, `nameTrust`:
+`builtin` | `verified` | `unverified`), `innerInstructions` or `cpiPrograms`, `simulation`,
+`balanceChanges`, `decodedError` + `decodedErrorContext`, `programs` (provenance, vetting),
+`risk { level, signals }`, `warnings`, `signingWarning`.
+
+Risk comes only from built-in decoders (Token approve / setAuthority / closeAccount, System assign,
+nonce authority, BPF Loader upgrade/authority), the balance diff (owner changes, outflows) and the
+signer structure — never from IDL instruction names, which a manually uploaded IDL controls.
+High-value threshold: ≥ 5 SOL or ≥ 100 USDC leaving the signer's accounts (fee excluded).
+
+Limits: 5 calls per minute; diffs also count against the shared 60/min diff budget (over budget,
+the call runs without diffs). At most 4 RPC calls per explain; a rate-limited RPC is not retried.
+
+### Balance diffs on other tools
+
+`simulate_instruction`, `simulate_transaction`, `estimate_flow`, `simulate_flow` and the REST
+`/tx/simulate`, `/:projectId/instructions/:name/build` (with `simulate: true`) and
+`/flows/:slug/estimate` accept `includeDiffs: true` (default false). Without it, the RPC requests
+are exactly the ones sent before diffs existed. With it: `balanceChanges` (SOL with the fee
+separated, SPL / Token-2022 deltas, created / closed accounts, owner changes, high-value warnings)
+or `balanceChangesUnavailableReason`.
 
 ### Flow Engine tools
 

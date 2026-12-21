@@ -5,6 +5,7 @@ import {
   decodeCodamaV1Error,
   matchIdlError,
 } from '../src/services/tx-error-decoder'
+import { decodeCodamaV1ErrorForProgram } from '../src/services/tx-builder'
 import type { CodamaIDL } from '../src/services/idl-parser'
 import codamaV2System from './fixtures/codama-v2/system.json'
 
@@ -105,5 +106,17 @@ describe('decodeTransactionError', () => {
     })
     expect(r.decodedError).toBeNull()
     expect(r.decodedErrorContext?.reason).toBe('no_idl')
+  })
+})
+
+describe('Codama v1 build decodedError (tx-builder)', () => {
+  test('decoded when the built program itself failed', () => {
+    const { err, logs } = topLevelFail(7)
+    expect(decodeCodamaV1ErrorForProgram(err, logs, PROG, CODAMA_V1_IDL)?.name).toBe('overflow')
+  })
+
+  test('null when a CPI callee failed with the same code', () => {
+    const { err, logs } = cpiFail(7)
+    expect(decodeCodamaV1ErrorForProgram(err, logs, PROG, CODAMA_V1_IDL)).toBeNull()
   })
 })

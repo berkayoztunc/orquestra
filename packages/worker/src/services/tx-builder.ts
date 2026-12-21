@@ -39,6 +39,7 @@ import { createRpcConnection } from '../utils/rpc-connection'
 import { isRpcRateLimitedError } from '../utils/rpc-guard'
 import { decodeTransactionBytes, rpcLookupTableResolver } from './tx-decode'
 import { simulateWithDiffs, type BalanceChanges, type DiffResult } from './simulation-diff'
+import { decodeCodamaV1Error, extractInstructionErrorTarget } from './tx-error-decoder'
 
 export type RiskLevel = 'low' | 'medium' | 'high'
 
@@ -752,8 +753,24 @@ async function buildCodamaTx(
     simulationLogs,
     riskLevel: codamaRisk.level,
     riskReasons: [...codamaRisk.reasons, ...wire.notes],
-    decodedError: null, // Codama IDLs don't surface Anchor-style errors[]
+    decodedError: simulationError ? decodeCodamaV1ErrorForProgram(simulationError, simulationLogs, programId, idl) : null,
   }
+}
+
+/**
+ * Codama v1: `Custom(code)` matched against `program.errors` — but only when the logs show THIS
+ * program failed. A code raised by a CPI callee (Token, another program) belongs to that program's
+ * error table; matching it here would name the wrong error.
+ */
+export function decodeCodamaV1ErrorForProgram(
+  err: unknown,
+  logs: string[] | null,
+  programId: string,
+  idl: CodamaIDL,
+): DecodedAnchorError | null {
+  const target = extractInstructionErrorTarget(err, logs, [programId])
+  if (target.programId !== programId || target.viaCpi) return null
+  return decodeCodamaV1Error(err, idl)
 }
 
 // ─── Codama v2 tx builder ─────────────────────────────────────────────────────

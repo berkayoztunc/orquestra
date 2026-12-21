@@ -104,7 +104,7 @@ Use any Grok model that supports tool calling; model names change, so check the 
 
 ## Tools
 
-These tools are read-oriented plus transaction building, live account fetching, and simulation. Signing and broadcasting stay on your client side. One endpoint serves all 22 tools.
+These tools are read-oriented plus transaction building, live account fetching, and simulation. Signing and broadcasting stay on your client side. One endpoint serves all 24 tools.
 
 | Tool | Description |
 | --- | --- |
@@ -117,8 +117,10 @@ These tools are read-oriented plus transaction building, live account fetching, 
 | `get_ai_analysis` | Get AI analysis summary, tags, and metadata for a project. |
 | `fetch_pda_data` | Fetch a Solana account by address and decode its fields using the project IDL. Accepts an optional cluster param (mainnet-beta, devnet, testnet). |
 | `get_program_data` | Query `getProgramAccounts` for a project's program ID. Supports discriminator filters, `dataSize`, raw `memcmp`, fixed-field IDL filters, decoded results, Helius V2 pagination, and optional raw base64. |
-| `simulate_instruction` | Accepts the same optional `txVersion`/`txConfig`. Preflight an instruction against the RPC without signing. Returns success/failure, compute units, and a decoded Anchor error name when a custom program error is hit. Use before signing to catch mistakes early. Optional `includeDiffs: true` (also on `simulate_transaction`, `estimate_flow`, `simulate_flow`) adds balance changes; 60 diff requests per minute. |
+| `simulate_instruction` | Accepts the same optional `txVersion`/`txConfig`. Preflight an instruction against the RPC without signing. Returns success/failure, compute units, and a decoded Anchor error name when a custom program error is hit. Use before signing to catch mistakes early. Missing token accounts are handled for you: when a signer's ATA is one of the instruction accounts and does not exist yet, `build_instruction` and `simulate_instruction` put an idempotent create-ATA instruction in front (`ensureAtas`, default on; pass `false` to skip). Optional `includeDiffs: true` (also on `simulate_transaction`, `estimate_flow`, `simulate_flow`) adds balance changes; 60 diff requests per minute. |
 | `simulate_transaction` | Preflight a full transaction against the RPC without signing, for cases involving multiple instructions. |
+| `read_docs` | Read these docs from inside the agent: no arguments for the index, `query` to search, `page` (+ `section`) for one page or section. The same pages are also MCP resources at `orquestra://docs/<slug>`. |
+| `ensure_token_accounts` | Check a wallet's associated token accounts (ATAs) for up to 10 mints (Token or Token-2022, detected from the mint) and get one unsigned transaction that creates the missing ones (idempotent, rent ≈ 0.002 SOL each). Use before a swap or transfer into a token the wallet never held. |
 | `explain_transaction` | Explain an unsigned transaction (legacy, v0 with lookup tables, v1) before signing: every instruction labelled (built-in programs + public IDLs), simulation, balance changes, inner instructions, decoded error, program provenance and risk signals. Starts with a `⚠️` warning on high risk or when ≥ 5 SOL / ≥ 100 USDC leaves the signer. 5 calls per minute. |
 | `get_squads_multisig` | Read a Squads v4 multisig: members and permissions, threshold, time lock, next transaction index, vault address and balance. |
 | `propose_to_squads` | Wrap a built transaction (vault as authority) into a Squads v4 proposal; returns the unsigned base58/base64 transaction(s) for a member to sign: one, or several in order for a large proposal (Squads transaction buffer). See [Squads Proposals](/docs/squads). |

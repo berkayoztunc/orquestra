@@ -2,17 +2,9 @@ import type { ReactNode } from 'react'
 import { NavLink, useLocation, Link } from 'react-router-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { cn } from './cn'
+import { DOC_PAGES, DOC_SECTIONS } from '../content/docs/registry'
 
-const docsNav = [
-  { href: '/docs/api', label: 'API', section: 'Reference' },
-  { href: '/docs/mcp', label: 'MCP Server', section: 'Reference' },
-  { href: '/docs/cli', label: 'CLI', section: 'Reference' },
-  { href: '/docs/packages', label: 'Published Packages', section: 'Reference' },
-  { href: '/docs/sign-and-send', label: 'Sign & Send', section: 'Guides' },
-  { href: '/docs/flow-engine', label: 'Flow Engine', section: 'Guides' },
-  { href: '/docs/squads', label: 'Squads Proposals', section: 'Guides' },
-  { href: '/docs/lists', label: 'My Program Lists', section: 'Guides' },
-]
+const docsNav = DOC_PAGES.map((p) => ({ href: p.path, label: p.label, section: p.section }))
 
 type TocItem = { id: string; label: string }
 
@@ -43,7 +35,7 @@ export function DocsLayout({
 }: DocsLayoutProps): JSX.Element {
   const location = useLocation()
   const tocItems = normalizeToc(toc)
-  const sections = Array.from(new Set(docsNav.map((n) => n.section)))
+  const sections = DOC_SECTIONS.filter((sec) => docsNav.some((n) => n.section === sec))
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)]">
@@ -76,6 +68,7 @@ export function DocsLayout({
                       <NavLink
                         key={item.href}
                         to={item.href}
+                        end
                         className={({ isActive }) =>
                           cn(
                             'block px-2 py-1.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sand-400',

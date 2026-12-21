@@ -21,6 +21,8 @@
  *  13. propose_to_squads      — wrap a transaction into a Squads v4 proposal
  *  14. inspect_entity         — Solana Explorer's decoded view of any address or signature
  *  15. explain_transaction    — decode + label + simulate an unsigned transaction; risk signals before signing
+ *  16. ensure_token_accounts  — check a wallet's ATAs for given mints; unsigned create tx for the missing ones
+ *  17. read_docs              — the orquestra.dev documentation (index, search, page, section); also orquestra://docs/* resources
  *
  * Flow Engine (registered from routes/flow-mcp.ts via registerFlowTools):
  *   list_flows, get_flow_metadata, estimate_flow, get_flow_schema, validate_flow,
@@ -30,6 +32,18 @@
  * tools alone for clients configured before the merge.
  */
 
+import {
+  absolutizeLinks,
+  docPageText,
+  docsIndexText,
+  DOCS_RESOURCE_PREFIX,
+  DOCS_SITE,
+  findDocPage,
+  findSection,
+  listDocPages,
+  searchDocs,
+  splitSections,
+} from '../services/docs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js'
 import { z } from 'zod'
@@ -41,7 +55,8 @@ import {
   resolveCodamaType,
 } from '../services/idl-parser'
 import type { AnchorIDL, CodamaIDL } from '../services/idl-parser'
-import { buildTransaction, simulateInstruction, simulateRawTransaction, composeTransaction, setBlockhashCacheDisabled } from '../services/tx-builder'
+import { buildTransaction, simulateInstruction, simulateRawTransaction, composeTransaction, setBlockhashCacheDisabled, buildCreateAtasTransaction } from '../services/tx-builder'
+import { checkTokenAccounts, missingAccountHint, MAX_ENSURE_MINTS, TOKEN_2022_PROGRAM, type AtaRef } from '../services/ata'
 import { decodeUnsignedTransaction, fetchSquadsMultisig, getNextEphemeralSigners, getSquadsVaultPda, proposeToSquads } from '../services/squads'
 import { resolveSolanaRpcUrl, rpcUrlHost, fetchAccountInfo } from '../utils/solana-rpc'
 import { listPdaAccounts, derivePda, listCodamaPdaAccounts, deriveCodamaPda } from '../services/pda'
@@ -166,6 +181,16 @@ const namedRemainingAccountsSchema = z
   .optional()
   .describe('OPTIONAL, Codama v2 only: named remaining-account groups listed by list_instructions (group name → pubkeys or account metas).')
 
+const ensureAtasSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    'Default true. If an account of the instruction is the associated token account (ATA) of a signer / the fee payer ' +
+      'and it does not exist yet, an idempotent create-ATA instruction (rent paid by the fee payer, ~0.002 SOL each) is ' +
+      'put in front of the instruction in the same transaction, so a first swap/transfer from a fresh wallet does not fail. ' +
+      'Pass false to get only the requested instruction (e.g. when the program creates the ATA itself with `init`).',
+  )
+
 const buildInstructionSchema = {
   secure: secureSchema,
   projectId: z.string().describe('The orquestra project ID'),
@@ -213,6 +238,7 @@ const buildInstructionSchema = {
   txConfig: txConfigSchema,
   remainingAccounts: remainingAccountsSchema,
   namedRemainingAccounts: namedRemainingAccountsSchema,
+  ensureAtas: ensureAtasSchema,
 }
 
 const includeDiffsSchema = z
@@ -266,7 +292,23 @@ const simulateInstructionSchema = {
   txConfig: txConfigSchema,
   remainingAccounts: remainingAccountsSchema,
   namedRemainingAccounts: namedRemainingAccountsSchema,
+  ensureAtas: ensureAtasSchema,
   includeDiffs: includeDiffsSchema,
+}
+
+const readDocsSchema = {
+  page: z.string().max(200).optional().describe('Page slug from the index, e.g. "api/build", "api/simulate", "mcp" (a /docs/... path or URL also works).'),
+  section: z.string().max(200).optional().describe('A "## " heading on that page, e.g. "Missing token accounts (ATAs)". Partial match is fine.'),
+  query: z.string().max(200).optional().describe('Search terms across all pages, e.g. "ensureAtas", "rate limit", "v1 txConfig".'),
+}
+
+const ensureTokenAccountsSchema = {
+  owner: z.string().describe('Wallet (base58) whose associated token accounts are checked.'),
+  mints: z.array(z.string()).min(1).max(10).describe('Token mints (base58), up to 10. Token vs Token-2022 is detected from each mint.'),
+  feePayer: z.string().optional().describe('Pays the rent of the created accounts. Defaults to owner.'),
+  network: z.enum(['mainnet-beta', 'devnet', 'testnet']).optional().describe('Solana cluster. Defaults to mainnet-beta.'),
+  rpcUrl: z.string().optional().describe('Optional full RPC URL override. Must be an https URL on an allowlisted RPC provider.'),
+  encoding: z.enum(['base58', 'base64']).optional().describe('Encoding of the returned transaction. Default base64.'),
 }
 
 const derivePdaSchema = {
@@ -435,9 +477,27 @@ const proposeToSquadsSchema = {
 
 // ── MCP server factory ────────────────────────────────────────────────────────
 
+/** Sent to every client on initialize: workflow hints the tool list alone does not convey. */
+const MCP_SERVER_INSTRUCTIONS = [
+  'Orquestra builds unsigned Solana transactions from program IDLs; signing and sending stay with the user.',
+  'Workflow: search_programs → list_instructions → (list_pda_accounts / derive_pda) → simulate_instruction → build_instruction. If list_flows has a published flow for the task, estimate_flow is shorter.',
+  'Token accounts (ATAs): a wallet that never held a token has no associated token account for it, and swaps/transfers that use it fail in simulation (AccountNotInitialized and similar). Do not improvise: build_instruction and simulate_instruction add an idempotent create-ATA instruction in front by default (ensureAtas) when a signer\'s ATA is one of the instruction accounts. When the ATA is not an account of the instruction, or you want to set up accounts first, call ensure_token_accounts (owner + mints) and have the user sign the returned transaction before the swap.',
+  'Before asking a user to sign anything you did not build, run explain_transaction and show its warning line first.',
+  'Documentation: read_docs returns the Orquestra docs (REST API reference, MCP tools, flows, signing). Call it with no arguments for the index, with { query } to search, or { page, section } for one section — use it when unsure how a parameter, limit or error works instead of guessing.',
+].join('\n')
+
+function ataCreatedLines(created: AtaRef[] | undefined): string[] {
+  if (!created?.length) return []
+  return [
+    `**Creates token accounts first (${created.length}):** ` +
+      created.map((c) => `\`${c.ata}\` (owner \`${c.owner}\`, mint \`${c.mint}\`)`).join(', ') +
+      ' — idempotent; rent ≈ 0.002 SOL each, paid by the fee payer. Pass ensureAtas: false to leave them out.',
+  ]
+}
+
 function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, clientId = 'unknown'): McpServer {
   setBlockhashCacheDisabled(env.BLOCKHASH_CACHE_DISABLED === '1')
-  const server = new McpServer({ name: 'orquestra', version: '1.0.0' })
+  const server = new McpServer({ name: 'orquestra', version: '1.0.0' }, { instructions: MCP_SERVER_INSTRUCTIONS })
   const waitUntil = (p: Promise<unknown>) => ctx.waitUntil(p)
 
   /** Opt-in balance diffs: 60/min per caller (shared with REST). Over budget → run without diffs. */
@@ -720,7 +780,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
     'build_instruction',
       'Build a serialized Solana transaction for a specific instruction. Returns a base58 legacy transaction string by default (pass `encoding: "base64"` for the modern Solana standard; pass the optional `txVersion` "v0" or "v1" for a versioned / Transaction v1 message). The result can be signed and submitted. Use list_instructions first to get the required accounts and args. IMPORTANT: For devnet/testnet you must set `network` (or pass `rpcUrl`) so the blockhash is fetched from the correct cluster — omitting both defaults to mainnet-beta and will embed a mainnet blockhash. If you omit `recentBlockhash`, the server fetches it via `network`/`rpcUrl`.',
     buildInstructionSchema,
-    async ({ secure, projectId, instruction, accounts, args, feePayer, recentBlockhash, network, rpcUrl, simulate, encoding, txVersion, txConfig, remainingAccounts, namedRemainingAccounts }) => {
+    async ({ secure, projectId, instruction, accounts, args, feePayer, recentBlockhash, network, rpcUrl, simulate, encoding, txVersion, txConfig, remainingAccounts, namedRemainingAccounts, ensureAtas }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.build_instruction, projectId })
         // Opt-in only: invalid combinations / the TX_V1_DISABLED kill switch fail fast with a clear message.
@@ -756,6 +816,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
             txConfig: tx.txConfig,
             ...(remainingAccounts ? { remainingAccounts } : {}),
             ...(namedRemainingAccounts ? { namedRemainingAccounts } : {}),
+            ...(ensureAtas === false ? { ensureAtas: false } : {}),
           },
           data.programId,
           resolvedRpc,
@@ -780,6 +841,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
             ? [`**Resolved arguments (raw values):** \`${JSON.stringify(result.resolvedArgs)}\``]
             : []),
           `Estimated fee: ${result.estimatedFee} lamports`,
+          ...ataCreatedLines(result.createdAssociatedTokenAccounts),
           `**Risk level:** \`${result.riskLevel}\` — ${result.riskReasons.join('; ')}`,
           ...(simulate
             ? [
@@ -795,6 +857,9 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
                   : []),
                 ...(result.simulationReturnData
                   ? [`**Return data (base64):** \`${result.simulationReturnData.data}\``]
+                  : []),
+                ...(result.simulationError != null && missingAccountHint(result.simulationLogs)
+                  ? [`**Hint:** ${missingAccountHint(result.simulationLogs)}`]
                   : []),
                 ...(result.simulationLogs?.length
                   ? ['Logs:', ...result.simulationLogs.map((l) => `  ${l}`)]
@@ -823,7 +888,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
     'simulate_instruction',
     'Preflight an instruction against the Solana RPC without signing. Builds the transaction internally (same as build_instruction), runs simulateTransaction with sigVerify=false, and returns success/failure, compute units, raw logs, and a decoded Anchor error (when the on-chain log matches the IDL `errors[]` table). Use this BEFORE asking the user to sign — it catches missing seeds, bad account states, and program-side guards without any wallet involvement.',
     simulateInstructionSchema,
-    async ({ secure, projectId, instruction, accounts, args, feePayer, network, rpcUrl, txVersion, txConfig, remainingAccounts, namedRemainingAccounts, includeDiffs }) => {
+    async ({ secure, projectId, instruction, accounts, args, feePayer, network, rpcUrl, txVersion, txConfig, remainingAccounts, namedRemainingAccounts, ensureAtas, includeDiffs }) => {
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.simulate_instruction, projectId })
         const tx = validateTxOptions({ txVersion, txConfig, env })
@@ -856,6 +921,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
             txConfig: tx.txConfig,
             ...(remainingAccounts ? { remainingAccounts } : {}),
             ...(namedRemainingAccounts ? { namedRemainingAccounts } : {}),
+            ...(ensureAtas === false ? { ensureAtas: false } : {}),
           },
           data.programId,
           resolvedRpc,
@@ -872,6 +938,7 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
           `Cluster: \`${sim.build.network}\` — \`${sim.build.rpcUrlHost}\``,
           `Wire format: \`${sim.build.wireFormat}\``,
           `Risk level: \`${sim.build.riskLevel}\` — ${sim.build.riskReasons.join('; ')}`,
+          ...ataCreatedLines(sim.build.createdAssociatedTokenAccounts),
           '',
         ]
         if (!sim.success) {
@@ -883,6 +950,8 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
           } else {
             lines.push(`Raw: ${JSON.stringify(sim.err)}`)
           }
+          const hint = missingAccountHint(sim.logs)
+          if (hint) lines.push(`**Hint:** ${hint}`)
         }
         if (sim.returnData) {
           lines.push('', `**Return data** (program \`${sim.returnData.programId}\`, base64): \`${sim.returnData.data}\``)
@@ -1639,6 +1708,89 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
       }
     },
   )
+
+  server.tool(
+    'ensure_token_accounts',
+    'Check whether a wallet has its associated token accounts (ATAs) for up to ' + MAX_ENSURE_MINTS + ' mints, and get ONE unsigned ' +
+      'transaction that creates the missing ones (idempotent, rent ≈ 0.002 SOL each, paid by feePayer). Use it before a swap or ' +
+      'transfer into a token the wallet never held, or when a simulation fails with AccountNotInitialized on a token account. ' +
+      'Token vs Token-2022 is detected from each mint. Nothing is created until the user signs and sends the transaction.',
+    ensureTokenAccountsSchema,
+    async ({ owner, mints, feePayer, network, rpcUrl, encoding }) => {
+      try {
+        incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.ensure_token_accounts })
+        const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
+        const { accounts, unknownMints } = await checkTokenAccounts(resolvedRpc, owner, mints)
+        const missing = accounts.filter((a) => !a.exists)
+        const lines = [
+          `**Token accounts of \`${owner}\`** on \`${cluster}\``,
+          '',
+          ...accounts.map((a) => `- mint \`${a.mint}\` → ATA \`${a.ata}\` (${a.tokenProgram === TOKEN_2022_PROGRAM ? 'Token-2022' : 'Token'}): ${a.exists ? '✅ exists' : '❌ missing'}`),
+          ...unknownMints.map((m) => `- \`${m}\`: ⚠️ not a mint on this cluster (wrong address or network?)`),
+        ]
+        if (missing.length === 0) {
+          lines.push('', accounts.length ? 'All token accounts exist. Nothing to create.' : 'No valid mints given.')
+          return { content: [{ type: 'text', text: lines.join('\n') }] }
+        }
+        const payer = feePayer ?? owner
+        const built = await buildCreateAtasTransaction(payer, missing, resolvedRpc, encoding ?? 'base64')
+        lines.push(
+          '',
+          `**Unsigned transaction creating ${missing.length} account(s)** (fee payer \`${payer}\`, ${built.encoding}):`,
+          `\`${built.serializedTransaction}\``,
+          '',
+          `Embedded blockhash: \`${built.recentBlockhash}\`. Sign and send it, then build the swap/transfer. ` +
+            'Or skip this step: build_instruction prepends these creates automatically when the ATA is one of the instruction accounts.',
+        )
+        return { content: [{ type: 'text', text: lines.join('\n') }] }
+      } catch (err: any) {
+        return { isError: true, content: [{ type: 'text', text: `Error: ${err.message}` }] }
+      }
+    },
+  )
+
+  // ── read_docs: the website documentation, for agents ─────────────────────────
+
+  server.tool(
+    'read_docs',
+    'Read the Orquestra documentation (the same pages as orquestra.dev/docs): REST API reference (programs, build, simulate & explain, accounts & PDAs, flows), MCP tools, signing, flows, Squads. No arguments → index of pages and their sections. { query } → matching sections. { page } → a whole page; add { section } to get one section only (keeps the answer short).',
+    readDocsSchema,
+    async ({ page, section, query }) => {
+      incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.read_docs })
+      if (query && !page) {
+        const hits = searchDocs(query)
+        if (!hits.length) return { content: [{ type: 'text', text: `No documentation section matches "${query}". Call read_docs with no arguments for the index.` }] }
+        const lines = [`# Docs matching "${query}"`, '']
+        for (const h of hits) lines.push(`- **${h.slug}** › ${h.heading || '(intro)'} — ${h.snippet}`)
+        lines.push('', 'Read one with read_docs { page: "<slug>", section: "<heading>" }.')
+        return { content: [{ type: 'text', text: lines.join('\n') }] }
+      }
+      if (!page) return { content: [{ type: 'text', text: docsIndexText() }] }
+      const doc = findDocPage(page)
+      if (!doc) {
+        return { isError: true, content: [{ type: 'text', text: `Unknown page "${page}". Pages: ${listDocPages().map((p) => p.slug).join(', ')}` }] }
+      }
+      if (section) {
+        const sec = findSection(doc, section)
+        if (!sec) {
+          const heads = splitSections(doc.content).filter((s) => s.heading).map((s) => s.heading)
+          return { isError: true, content: [{ type: 'text', text: `No section "${section}" on ${doc.slug}. Sections: ${heads.join(' · ')}` }] }
+        }
+        return { content: [{ type: 'text', text: absolutizeLinks(`# ${doc.title} › ${sec.heading}\n\nSource: ${DOCS_SITE}${doc.path}\n\n${sec.body}\n`) }] }
+      }
+      return { content: [{ type: 'text', text: docPageText(doc) }] }
+    },
+  )
+
+  // Same pages as MCP resources, for clients that browse resources.
+  for (const doc of listDocPages()) {
+    server.registerResource(
+      `docs-${doc.slug.replace(/\//g, '-')}`,
+      `${DOCS_RESOURCE_PREFIX}${doc.slug}`,
+      { title: doc.title, description: doc.description, mimeType: 'text/markdown' },
+      async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: docPageText(doc) }] }),
+    )
+  }
 
   server.tool(
     'explain_transaction',

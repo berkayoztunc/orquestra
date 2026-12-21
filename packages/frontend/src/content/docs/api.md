@@ -1,12 +1,14 @@
-Query public Solana program metadata, inspect instruction schemas, derive PDAs, and build unsigned transaction payloads through the same Orquestra API surface used by the docs and MCP server.
+The REST API is the same surface the MCP server and the web app use. This page covers what every endpoint shares. The endpoint pages are:
 
-[Open OpenAPI Spec](https://api.orquestra.dev/openapi.json) · [View API Catalog](/.well-known/api-catalog)
+| Page | What it covers |
+| --- | --- |
+| [Programs & IDL](/docs/api/programs) | Search programs, resolve a program id, read instructions, accounts, errors, events, types, docs and `llms.txt`. |
+| [Build Transactions](/docs/api/build) | `POST /api/{projectId}/instructions/{name}/build` — unsigned legacy, v0 or v1 transactions, optional simulation and balance changes. |
+| [Simulate & Explain](/docs/api/simulate) | `POST /api/tx/simulate` and `POST /api/tx/explain` — run any transaction, see balance changes and risk signals. |
+| [Accounts & PDAs](/docs/api/accounts) | Derive PDAs, fetch and decode accounts, query program-owned accounts with filters. |
+| [Flows API](/docs/api/flows) | List published flows and run them: a few inputs in, simulated unsigned transactions out. |
 
-## Workflow
-
-1. **Find a program** — search public projects or resolve a known Solana program id into an Orquestra project.
-2. **Inspect the IDL surface** — list instructions, accounts, PDA derivation schemas, and program account query filters before building a request.
-3. **Build unsigned payloads** — generate base58 transaction payloads that wallets or agents can sign client-side.
+Machine-readable: [OpenAPI spec](https://api.orquestra.dev/openapi.json) · [API catalog](https://api.orquestra.dev/.well-known/api-catalog).
 
 ## Base URL
 
@@ -14,103 +16,123 @@ Query public Solana program metadata, inspect instruction schemas, derive PDAs, 
 https://api.orquestra.dev
 ```
 
-## Discovery
+All request and response bodies are JSON. Send `Content-Type: application/json` on POST requests.
 
-| Resource | URL | Description |
-| --- | --- | --- |
-| OpenAPI | `https://api.orquestra.dev/openapi.json` | Machine-readable API description for the public Orquestra endpoints. |
-| API Catalog | `/.well-known/api-catalog` | RFC 9727 API catalog for automated service discovery. |
-| OAuth Metadata | `https://api.orquestra.dev/.well-known/oauth-protected-resource` | Protected resource metadata for API authentication discovery. |
+## Typical sequence
+
+1. `GET /api/projects/by-program/{programId}` — resolve the program to a project id (or search with `GET /api/projects?search=`).
+2. `GET /api/{projectId}/instructions` — the instruction's accounts and arguments.
+3. `GET /api/{projectId}/pda` and `POST /api/{projectId}/pda/derive` — fill in PDA accounts.
+4. `POST /api/{projectId}/instructions/{name}/build` with `simulate: true` — the unsigned transaction and the simulation result.
+5. `POST /api/tx/explain` — optional: what the transaction does and what it moves, before signing.
+6. Sign and send it yourself. See [Sign & Send](/docs/sign-and-send).
 
 ## Authentication
 
-Public discovery endpoints are open. Build and protected project flows use either a session token or an API key.
+Reading public programs, building, simulating and explaining need **no authentication**. Credentials matter only for private projects and for managing your own projects and keys.
 
-| Mode | Header | Value |
-| --- | --- | --- |
-| Bearer session token | `Authorization` | `Bearer <session-token>` |
-| Project API key | `X-API-Key` | `<project-api-key>` |
+| Header | Use it for |
+| --- | --- |
+| `Authorization: Bearer <token>` | Your own private projects, project settings, API keys and lists. The token comes from the GitHub sign-in on orquestra.dev. |
 
-## Endpoints
+Project API keys created on a project page are not checked by the endpoints on these pages yet; you do not need to send one.
 
-| Method | Path | Description |
-| --- | --- | --- |
-| GET | `/api/projects` | List and search public projects. |
-| GET | `/api/projects/by-program/{programId}` | Resolve a project from its Solana program id. |
-| GET | `/api/{projectId}/instructions` | List available instructions and their arguments. |
-| **POST** | `/api/{projectId}/instructions/{instructionName}/build` | Build an unsigned transaction payload. Legacy by default; opt in to `v0` or `v1` with `txVersion`. |
-| GET | `/api/{projectId}/pda` | Discover PDA-derivable accounts and seed schemas. |
-| GET | `/api/{projectId}/pda/fetch/{address}` | Fetch on-chain account data and decode it against the project IDL. Accepts `?network=`. |
-| **POST** | `/api/{projectId}/program-accounts/query` | Query program-owned accounts with `dataSize` and `memcmp` filters. Accepts `?network=`. |
-| **POST** | `/mcp` | Streamable HTTP MCP endpoint for agent tooling. |
+Requests that carry an `Authorization` or `X-API-Key` header skip the shared response cache, so they always get fresh data.
 
-## Network parameter
+## Rate limits
 
-Endpoints marked `?network=` accept an optional `network` query parameter to target a specific Solana cluster. Omitting it defaults to `mainnet-beta`.
+Limits are per client IP, over a 60-second window.
 
-- `mainnet-beta` — default, live production cluster.
-- `devnet` — Solana devnet for development and testing.
-- `testnet` — Solana testnet for validator staging.
+| Scope | Limit |
+| --- | --- |
+| All `/api/*` and `/flows/*` requests | 100 / minute |
+| `POST …/instructions/{name}/build` and `POST /api/tx/simulate` | 30 / minute (also counted in the 100) |
+| `POST /api/tx/explain` | 5 / minute |
+| Balance changes (`includeDiffs: true` on build, simulate or flows) | 60 / minute. Over the limit the request still succeeds, without balance changes, and says why. |
+| MCP tool calls (`/mcp`) | 30 / minute |
 
-```text
-GET https://api.orquestra.dev/api/{projectId}/pda/fetch/{address}?network=devnet
+Every rate-limited response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` (Unix seconds). Over the limit you get:
+
+```json
+{
+  "error": "Too Many Requests",
+  "message": "Rate limit exceeded. Try again in 42 seconds.",
+  "retryAfter": 42
+}
 ```
 
-## Example request
+with status `429` and a `Retry-After` header.
 
-```bash
-curl -X POST https://api.orquestra.dev/api/{projectId}/instructions/{instructionName}/build \
-  -H "Content-Type: application/json" \
-  -H "X-API-Key: YOUR_PROJECT_KEY" \
-  -d '{
-    "accounts": {"payer": "..."},
-    "args": {},
-    "feePayer": "..."
-  }'
+## Errors
+
+Errors are JSON with an `error` message, and a stable `code` where a client can act on it:
+
+```json
+{ "error": "RPC host \"example.com\" is not allowlisted. …", "code": "RPC_URL_NOT_ALLOWED" }
 ```
 
-## Transaction format (`txVersion`)
-
-`txVersion` is optional. Omit it and the build endpoint returns a **legacy** transaction, exactly as before.
-
-| `txVersion` | Format | Limits |
+| Status | `code` | Meaning |
 | --- | --- | --- |
-| omitted / `legacy` | Legacy message (default) | 1232 bytes |
-| `v0` | Versioned message, no lookup tables | 1232 bytes |
-| `v1` | Solana Transaction v1 (SIMD-0385) | 4096 bytes, max 64 inline accounts, no address lookup tables |
+| 400 | — | Missing or invalid input. The message names the field. |
+| 400 | `RPC_URL_NOT_ALLOWED` | The `rpcUrl` host is not on the allowlist. See below. |
+| 400 | `INVALID_TRANSACTION` | The transaction given to simulate or explain could not be decoded. |
+| 403 | `MANUAL_IDL_BLOCKED` | Build refused: the program's IDL was uploaded manually. See [IDL provenance](#idl-provenance). |
+| 404 | `MANUAL_IDL_HIDDEN` | Program hidden: its IDL was uploaded manually. |
+| 404 | — | Project, instruction or account not found. |
+| 429 | — | Rate limit. See above. |
+| 503 | `RPC_RATE_LIMITED` | The Solana RPC is rate-limiting Orquestra. Retry after `retryAfter` seconds. |
 
-For `v1`:
+Simulation failures are **not** HTTP errors. A build with `simulate: true` returns `200` with `simulationError` set, the logs, and — when the program's IDL defines it — the decoded error name.
 
-- `encoding` defaults to `base64`. `base58` is rejected when the transaction is over 1232 bytes.
-- Compute-unit and loaded-accounts limits live in the message config, not in ComputeBudget instructions. Orquestra measures them with one preflight simulation (+10%), or falls back to protocol maxima. Override with `txConfig`: `{ "priorityFeeLamports": 5000, "computeUnitLimit": 20000, "loadedAccountsDataSizeLimit": 65536, "heapSize": 65536 }`. `priorityFeeLamports` is a total in lamports.
-- `txConfig` without `txVersion: "v1"` is rejected with a 400.
-- The response `wireFormat` says what was produced. A v1 transaction starts with byte `0x81`; `@solana/web3.js` 1.x cannot decode it (use `@solana/kit` 8+). Make sure your signer or wallet supports v1.
+## Networks and RPC URLs
+
+Endpoints that touch the chain accept `network`: `mainnet-beta` (default), `devnet` or `testnet`. GET endpoints take it as `?network=`, POST endpoints in the body.
+
+You can also pass your own `rpcUrl`. To keep the service from being used to call arbitrary hosts, only these hosts are accepted:
+
+| Host | Notes |
+| --- | --- |
+| `api.mainnet-beta.solana.com`, `api.devnet.solana.com`, `api.testnet.solana.com` | Public Solana RPC |
+| `*.helius-rpc.com` | Helius |
+| `*.quiknode.pro` | QuickNode |
+| `*.rpcpool.com` | Triton |
+
+Any other host returns `400 RPC_URL_NOT_ALLOWED`. Responses only ever echo the RPC **host** (`rpcUrlHost`), never the full URL, so an API key inside it is not exposed.
+
+## Encodings
+
+Unsigned transactions come back as `serializedTransaction`:
+
+- `encoding: "base58"` (default for legacy and v0 builds) or `"base64"` (default for v1, and the format the Solana RPC and most wallets expect).
+- `base58` is refused for transactions over 1232 bytes.
+
+`POST /api/tx/simulate` reads `base64` unless you pass `encoding: "base58"`. `POST /api/tx/explain` accepts either and detects which one it got.
 
 ## IDL provenance
 
-Every IDL served by Orquestra carries a `provenance` object (`origin`, `idlSource`, `verifiedOnChain`, `notice`) on project detail, by-program, `/idl`, `/instructions`, `/docs` and build responses.
+Project detail, by-program, `/instructions`, `/docs` and build responses carry a `provenance` object (`origin`, `idlSource`, `verifiedOnChain`, `notice`) describing where the IDL came from.
 
 - `origin: "onchain"` — the IDL was read from the program's on-chain IDL account (`anchor` or `pmp`).
-- `origin: "manual"` — **no on-chain IDL exists**; the project owner uploaded the IDL manually. It is not verified against the chain, so check instruction names, accounts and arguments before signing. `notice` explains this, and the same warning is added to `llms.txt`, docs and MCP tool output.
+- `origin: "manual"` — **no on-chain IDL exists**; the project owner uploaded the IDL. It is not verified against the chain, so check instruction names, accounts and arguments before signing. `notice` explains this, and the same warning is added to `llms.txt`, docs and MCP tool output.
 
 When a program has an on-chain IDL, an upload or update is replaced by the on-chain IDL, and the response `warnings` list any differences. If the chain cannot be reached, uploads fail with `503 ONCHAIN_IDL_CHECK_FAILED` instead of guessing.
 
 ## Manual-IDL projects (secure)
 
-Projects whose IDL was **uploaded manually** (no on-chain IDL) are unverified and may be malicious, so they are excluded by default. Pass `secure=false` to opt in explicitly. `secure` defaults to `true`; only an explicit `false` changes it.
+Projects whose IDL was **uploaded manually** are unverified and may be malicious, so they are excluded by default. Pass `secure=false` to opt in explicitly. `secure` defaults to `true`; only an explicit `false` changes it.
 
 | Surface | Default | With `secure=false` |
 | --- | --- | --- |
-| `GET /api/projects` (browse and search) | Not listed | Listed, with a `provenance` notice |
+| `GET /api/projects` (browse and search) | Not listed | Listed |
 | `GET /api/projects/by-program/{programId}` | `404` (`MANUAL_IDL_HIDDEN`); the owner still sees it | Returned |
 | `POST /api/{projectId}/instructions/{name}/build` | `403` (`MANUAL_IDL_BLOCKED`); the owner may still build | Builds, response carries `provenance` |
 | MCP `search_programs`, `build_instruction`, `simulate_instruction` | Hidden / refused | Allowed, with the manual-IDL warning |
 
-`GET /api/projects?uploaded=user` returns only manually uploaded projects (it implies `secure=false`); the Explorer's "Uploaded by user" filter uses it.
+`GET /api/projects?uploaded=user` returns only manually uploaded projects (it implies `secure=false`).
 
-Use `?secure=false` on GET routes, and `?secure=false` or `"secure": false` in the build body. Only do this when the user explicitly asked for that program and trusts its uploader: a manual IDL is just the uploader's claim about what a program does, and anyone can upload one for a program ID they do not control. Reading a project directly by ID still works and always carries the warning.
+Use `?secure=false` on GET routes, and `"secure": false` in the build body. Only do this when the user explicitly asked for that program and trusts its uploader: a manual IDL is just the uploader's claim about what a program does, and anyone can upload one for a program id they do not control.
 
-## Which integration should I use?
+## REST or MCP
 
-- **App backends** — use the REST API directly if you're wiring Orquestra into a dashboard, API layer, cron workflow, or custom signing service.
-- **Agents** — use the `/mcp` endpoint when you want AI clients to discover tools, inspect instruction metadata, and build payloads conversationally.
+- **REST** — backends, bots, dashboards, custom signing services. You control every call.
+- **MCP** — AI agents. The `/mcp` endpoint exposes the same operations as tools, plus server instructions that tell the agent the right order (find → inspect → build → simulate → explain). See [MCP Server](/docs/mcp).

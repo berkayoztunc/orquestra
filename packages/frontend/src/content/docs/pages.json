@@ -1,0 +1,137 @@
+{
+  "sections": [
+    "Start",
+    "REST API",
+    "Agents",
+    "Tools",
+    "Guides"
+  ],
+  "pages": [
+    {
+      "slug": "getting-started",
+      "path": "/docs",
+      "label": "Getting Started",
+      "title": "Getting Started",
+      "description": "What Orquestra does, the three ways to use it, and your first unsigned transaction in three calls.",
+      "section": "Start",
+      "file": "getting-started.md"
+    },
+    {
+      "slug": "api",
+      "path": "/docs/api",
+      "label": "Overview",
+      "title": "REST API Overview",
+      "description": "Base URL, authentication, rate limits, errors, networks and RPC URLs, encodings, and IDL provenance — shared by every endpoint.",
+      "section": "REST API",
+      "file": "api.md"
+    },
+    {
+      "slug": "api/programs",
+      "path": "/docs/api/programs",
+      "label": "Programs & IDL",
+      "title": "Programs & IDL",
+      "description": "Find public Solana programs and read their IDL: instructions, accounts, errors, events, types, docs and llms.txt.",
+      "section": "REST API",
+      "file": "api-programs.md"
+    },
+    {
+      "slug": "api/build",
+      "path": "/docs/api/build",
+      "label": "Build Transactions",
+      "title": "Build Transactions",
+      "description": "Turn an instruction name, accounts and arguments into an unsigned transaction — legacy, v0 or v1 — with optional simulation.",
+      "section": "REST API",
+      "file": "api-build.md"
+    },
+    {
+      "slug": "api/simulate",
+      "path": "/docs/api/simulate",
+      "label": "Simulate & Explain",
+      "title": "Simulate & Explain",
+      "description": "Simulate any transaction, see its balance changes, and get a plain explanation with risk signals before anyone signs.",
+      "section": "REST API",
+      "file": "api-simulate.md"
+    },
+    {
+      "slug": "api/accounts",
+      "path": "/docs/api/accounts",
+      "label": "Accounts & PDAs",
+      "title": "Accounts & PDAs",
+      "description": "Derive PDAs, fetch and decode accounts, and query program-owned accounts with filters.",
+      "section": "REST API",
+      "file": "api-accounts.md"
+    },
+    {
+      "slug": "api/flows",
+      "path": "/docs/api/flows",
+      "label": "Flows API",
+      "title": "Flows API",
+      "description": "List published flows and run them over HTTP: a few inputs in, simulated unsigned transactions out.",
+      "section": "REST API",
+      "file": "api-flows.md"
+    },
+    {
+      "slug": "mcp",
+      "path": "/docs/mcp",
+      "label": "MCP Server",
+      "title": "MCP Server",
+      "description": "Connect Orquestra to MCP-capable assistants so agents can find programs, build and simulate transactions, and explain them before signing.",
+      "section": "Agents",
+      "file": "mcp.md"
+    },
+    {
+      "slug": "cli",
+      "path": "/docs/cli",
+      "label": "CLI",
+      "title": "CLI Reference",
+      "description": "Install and operate the Orquestra CLI for local IDL workflows, hosted project API, PDA derivation, and transaction execution.",
+      "section": "Tools",
+      "file": "cli.md"
+    },
+    {
+      "slug": "packages",
+      "path": "/docs/packages",
+      "label": "Published Packages",
+      "title": "Published Packages",
+      "description": "Companion npm packages for signing Solana transactions: an MCP server and an n8n community node.",
+      "section": "Tools",
+      "file": "packages.md"
+    },
+    {
+      "slug": "sign-and-send",
+      "path": "/docs/sign-and-send",
+      "label": "Sign & Send",
+      "title": "Sign & Send Transactions",
+      "description": "Build unsigned transactions with Orquestra, then decode, sign, send, and confirm them with your client wallet or backend signer.",
+      "section": "Guides",
+      "file": "sign-and-send.md"
+    },
+    {
+      "slug": "flow-engine",
+      "path": "/docs/flow-engine",
+      "label": "Flow Engine",
+      "title": "Flow Engine",
+      "description": "Ready-made transaction recipes: a few inputs in, a simulated unsigned transaction out.",
+      "section": "Guides",
+      "file": "flow-engine.md"
+    },
+    {
+      "slug": "squads",
+      "path": "/docs/squads",
+      "label": "Squads Proposals",
+      "title": "Squads Proposals",
+      "description": "Turn any Orquestra-built instruction into a Squads v4 multisig proposal that any member wallet can sign.",
+      "section": "Guides",
+      "file": "squads.md"
+    },
+    {
+      "slug": "lists",
+      "path": "/docs/lists",
+      "label": "My Program Lists",
+      "title": "My Program Lists",
+      "description": "Save a curated set of programs and use a scope key so your AI agent only discovers the programs you chose.",
+      "section": "Guides",
+      "file": "lists.md"
+    }
+  ]
+}

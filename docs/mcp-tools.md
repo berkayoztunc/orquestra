@@ -14,7 +14,7 @@ http://localhost:8787/mcp
 
 Only public projects are available through MCP. Private projects are not exposed.
 
-This one server carries every Orquestra tool (22): program discovery and transaction building,
+This one server carries every Orquestra tool (24): program discovery and transaction building,
 Squads proposals, `inspect_entity` (Solana Explorer), and the Flow Engine tools. The Flow Engine
 tools used to need a second connection to `/flow/mcp`. That endpoint still works (flow tools only,
 server name `orquestra-flows`) for existing configs, but it is no longer documented. Configure
@@ -350,6 +350,40 @@ verified-build status (repo, hash), security.txt, IDL source (PMP or Anchor) and
 upgrade authority is a multisig. Token mints include supply, decimals, authorities and Token-2022
 extensions. Signatures return slot, fee, status, signers and instructions decoded through on-chain
 IDLs. Unknown accounts owned by a program with an on-chain IDL come back decoded.
+
+### Token accounts (ATAs)
+
+A wallet that never held a token has no associated token account (ATA) for it; a swap or transfer
+that uses it fails in simulation (`AccountNotInitialized` and similar). Service:
+`packages/worker/src/services/ata.ts`.
+
+- `build_instruction` / `simulate_instruction` / REST build: `ensureAtas` (default **true**). When an
+  account of the instruction is the ATA of a signer or the fee payer (owner = signer, mint = another
+  instruction account, token program passed by the instruction) and it does not exist, an idempotent
+  `CreateIdempotent` instruction (rent paid by the fee payer) is put in front, in the same
+  transaction. The response lists them in `createdAssociatedTokenAccounts`. Detection is pure hashing;
+  one `getMultipleAccounts` (ATAs + mints) runs only when a candidate exists; an RPC failure never
+  fails the build. With nothing missing the bytes are unchanged. `ensureAtas: false` when the program
+  creates the ATA itself with Anchor `init` (a pre-created account would make that fail). Not applied
+  to flows (they use `resolve.ata@1`).
+- `ensure_token_accounts` (MCP tool 22): `owner`, `mints` (≤ 10), optional `feePayer`, `network` /
+  `rpcUrl`, `encoding`. Reports each ATA (exists / missing, Token vs Token-2022 from the mint owner,
+  non-mints flagged) and returns one unsigned transaction creating the missing ones.
+- A failed simulation whose logs point at a missing / uninitialized account adds a **Hint** line
+  pointing the agent at the two options above. The MCP server `instructions` (sent on initialize)
+  describe the same workflow.
+
+### `read_docs`
+
+The orquestra.dev documentation for agents (MCP tool 23). Content is generated from
+`packages/frontend/src/content/docs` into `packages/worker/src/generated/docs-content.ts` by
+`bun run gen:docs` (packages/worker); `tests/docs.test.ts` fails when it is stale and checks every
+internal `/docs` link and anchor.
+
+- no arguments → index (every page, its description and `##` sections)
+- `{ query }` → up to 8 matching sections (every term must appear; heading hits rank higher)
+- `{ page }` → whole page (slug `api/build`, a `/docs/...` path or a URL); `{ page, section }` → one section
+- Every page is also an MCP resource `orquestra://docs/<slug>` (text/markdown). Site links are made absolute.
 
 ### `explain_transaction`
 

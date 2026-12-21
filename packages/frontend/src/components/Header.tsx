@@ -7,13 +7,14 @@ import { buttonClassName } from '@/ui/Button'
 import { Logo } from '@/ui/Logo'
 import { ThemeToggle } from '@/ui/ThemeToggle'
 import { cn } from '@/ui/cn'
+import { DOC_PAGES } from '@/content/docs/registry'
 
 const navItems = [
   { to: '/', label: 'Home' },
   { to: '/explorer', label: 'Explorer' },
   { to: '/flows', label: 'Flows' },
   { to: '/simulator', label: 'Simulator' },
-  { to: '/docs/api', label: 'Docs' },
+  { to: '/docs', label: 'Docs' },
 ]
 
 // Grouped under the "Analytics" dropdown — these were all top-level items
@@ -24,14 +25,7 @@ const analyticsMenuItems = [
   { to: '/sync', label: 'Sync' },
 ]
 
-const docsItems = [
-  { to: '/docs/api', label: 'API' },
-  { to: '/docs/sign-and-send', label: 'Sign & Send' },
-  { to: '/docs/mcp', label: 'MCP Server' },
-  { to: '/docs/cli', label: 'CLI' },
-  { to: '/docs/flow-engine', label: 'Flow Engine' },
-  { to: '/docs/squads', label: 'Squads Proposals' },
-]
+const docsItems = DOC_PAGES.map((p) => ({ to: p.path, label: p.label }))
 
 // One control height for the whole desktop bar (h-9 = 36px): links, dropdown trigger, buttons and the
 // theme switch all share it, so they sit on the same baseline inside the 48px bar.

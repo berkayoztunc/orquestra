@@ -1,0 +1,6362 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Orquestra API",
+    "version": "1.1.0",
+    "description": "Public API for Solana program discovery, IDL introspection, PDA derivation and account queries, unsigned transaction building, simulation with balance changes, transaction explanation, and flows. Human-readable docs: https://orquestra.dev/docs/api"
+  },
+  "servers": [
+    {
+      "url": "https://api.orquestra.dev"
+    }
+  ],
+  "externalDocs": {
+    "description": "Human-readable API docs",
+    "url": "https://orquestra.dev/docs/api"
+  },
+  "tags": [
+    {
+      "name": "Accounts & PDAs"
+    },
+    {
+      "name": "Transactions"
+    },
+    {
+      "name": "Flows"
+    },
+    {
+      "name": "Programs & IDL"
+    }
+  ],
+  "paths": {
+    "/api/{projectId}/pda": {
+      "get": {
+        "operationId": "listPdaAccounts",
+        "summary": "List PDA-derivable accounts and their seed schemas",
+        "description": "Public projects only. Returns 404 for a private project, even for its owner.",
+        "tags": [
+          "Accounts & PDAs"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "PDA accounts declared by the IDL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdaListResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ErrorWithDetails"
+          },
+          "503": {
+            "$ref": "#/components/responses/RpcRateLimited"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/pda/derive": {
+      "post": {
+        "operationId": "derivePda",
+        "summary": "Derive a PDA address from seed values",
+        "description": "Pure computation, no chain read. Anchor seeds with a dotted path (account field seeds) are not supported on this endpoint.",
+        "tags": [
+          "Accounts & PDAs"
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PdaDeriveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Derived address.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PdaDeriveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failure (details is an array) or derivation failure (error 'Failed to derive PDA', details is a string).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/RpcRateLimited"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/pda/fetch/{address}": {
+      "get": {
+        "operationId": "fetchAccount",
+        "summary": "Fetch an on-chain account and decode it against the project IDL",
+        "tags": [
+          "Accounts & PDAs"
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          },
+          {
+            "name": "address",
+            "in": "path",
+            "required": true,
+            "description": "Base58 account address (32-44 characters).",
+            "schema": {
+              "type": "string",
+              "minLength": 32,
+              "maxLength": 44
+            }
+          },
+          {
+            "name": "network",
+            "in": "query",
+            "required": false,
+            "description": "mainnet-beta, devnet, testnet, or an allowlisted https RPC URL. Unrecognized names fall back to mainnet-beta.",
+            "schema": {
+              "type": "string",
+              "default": "mainnet-beta"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account and decoded data.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FetchedAccount"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Address has the wrong length.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found or not public, or the account does not exist (then the body also has address and cluster).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "$ref": "#/components/responses/ErrorWithDetails"
+          },
+          "502": {
+            "description": "RPC request failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string",
+                      "const": "RPC request failed"
+                    },
+                    "details": {
+                      "type": "string"
+                    },
+                    "rpcHost": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/RpcRateLimited"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/program-accounts/query": {
+      "post": {
+        "operationId": "queryProgramAccounts",
+        "summary": "Query program-owned accounts with filters and decode them",
+        "description": "Runs getProgramAccounts (or Helius getProgramAccountsV2) with dataSize/memcmp filters built from the request, then decodes each account with the IDL. At least one selector is required. memcmp and fieldFilters bytes are base58. Pagination only works on Helius RPC.",
+        "tags": [
+          "Accounts & PDAs"
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProgramAccountsQuery"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Matching accounts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgramAccountsQueryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query (details is an array of field errors, or a string for IDL lookup errors), or RPC_URL_NOT_ALLOWED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/ProjectNotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/ErrorWithDetails"
+          },
+          "503": {
+            "$ref": "#/components/responses/RpcRateLimited"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/instructions/{instructionName}/build": {
+      "post": {
+        "operationId": "buildInstructionTransaction",
+        "summary": "Build an unsigned transaction for one IDL instruction",
+        "description": "Encodes one instruction from the project's IDL (Anchor, Codama v1 or Codama v2) and returns an unsigned transaction. Optionally simulates it on the same RPC. Public projects need no auth; private projects need the owner's bearer session token. Rate limit: 30/min per IP on this endpoint, 100/min across /api/*, and 60/min for includeDiffs requests (over that budget the build still succeeds without balanceChanges).",
+        "tags": [
+          "Transactions"
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "projectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Orquestra project id."
+          },
+          {
+            "name": "instructionName",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Instruction name from the IDL. snake_case and camelCase forms both match."
+          },
+          {
+            "name": "secure",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false",
+                "0",
+                "no"
+              ]
+            },
+            "description": "Pass false to allow building from a manually uploaded IDL. The body field `secure` takes precedence."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BuildTransactionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unsigned transaction built. A failed simulation is still a 200 (see simulationError).",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-RateLimit-Remaining": {
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-RateLimit-Reset": {
+                "schema": {
+                  "type": "integer"
+                },
+                "description": "Unix seconds."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildTransactionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing required fields; invalid build request (details); TX_OPTION_INVALID; RPC_URL_NOT_ALLOWED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "MANUAL_IDL_BLOCKED: the IDL was uploaded manually and secure is not false (the project owner may still build).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Project not found or not visible to the caller, or instruction not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateLimitError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Failed to build transaction; cause in details (e.g. Codama v1 missing input, invalid feePayer, legacy/v0 transaction over 1232 bytes).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "RPC_RATE_LIMITED (upstream Solana RPC out of quota; Retry-After set) or CODAMA_V2_DISABLED.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuildError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/flows": {
+      "get": {
+        "operationId": "listFlows",
+        "tags": [
+          "Flows"
+        ],
+        "summary": "List and search published flows",
+        "description": "Returns published flows sorted by slug. Rate limit: 100 requests / 60 s per IP, shared with /api/*.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive substring match against slug, name, intent, protocol and program addresses.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "intent",
+            "in": "query",
+            "required": false,
+            "description": "Exact match on intent.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "required": false,
+            "description": "Exact match on protocol.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum number of flows. Ignored when not a positive number. No default limit.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Published flows.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "flows"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "const": true
+                    },
+                    "flows": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FlowSummary"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/FlowTooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/FlowSystemError"
+          },
+          "503": {
+            "$ref": "#/components/responses/FlowRpcRateLimitedGeneric"
+          }
+        }
+      }
+    },
+    "/flows/{slug}": {
+      "get": {
+        "operationId": "getFlow",
+        "tags": [
+          "Flows"
+        ],
+        "summary": "Get one published flow's metadata, inputs and declared outputs",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FlowSlug"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The flow.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "ok"
+                      ],
+                      "properties": {
+                        "ok": {
+                          "const": true
+                        }
+                      }
+                    },
+                    {
+                      "$ref": "#/components/schemas/FlowSummary"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No published flow with that slug.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/FlowTooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/FlowSystemError"
+          },
+          "503": {
+            "$ref": "#/components/responses/FlowRpcRateLimitedGeneric"
+          }
+        }
+      }
+    },
+    "/flows/{slug}/estimate": {
+      "post": {
+        "operationId": "estimateFlow",
+        "tags": [
+          "Flows"
+        ],
+        "summary": "Run a published flow and return unsigned, simulated transactions",
+        "description": "Resolves accounts, builds instructions, composes unsigned transactions and simulates each one. Nothing is signed, sent or paid for. A failed simulation does not fail the run: check each transaction's simulation.success. includeDiffs uses one unit of a separate 60 / 60 s per-IP budget; over it the run proceeds without diffs and the response carries balanceChangesUnavailableReason: diff_rate_limited.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/FlowSlug"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlowEstimateRequest"
+              },
+              "example": {
+                "inputs": {
+                  "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+                  "sourceOwner": "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
+                  "destinationOwner": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+                  "amount": "1000000",
+                  "decimals": 6
+                },
+                "network": "mainnet-beta",
+                "includeDiffs": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The run finished. outputs holds every executed step's output keyed by step id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowEstimateSuccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_input: bad txVersion, txVersion v1 while disabled, or a caller-supplied RPC URL that is not allowlisted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found: no published flow with that slug.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "run_error: a step failed with these inputs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowRunError"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/FlowTooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/FlowSystemError"
+          },
+          "503": {
+            "description": "Solana RPC out of quota. Retry after the Retry-After header. Inside the run the body is FlowRpcRateLimited; outside it, the generic RpcRateLimited shape.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/FlowRpcRateLimited"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RpcRateLimited"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listProjects",
+        "summary": "List and search programs",
+        "description": "Lists public projects, or runs a full-text search when `search` is set. With a Bearer token, the caller's private projects are included. In search mode `sort` is ignored; a base58 `search` value is first matched exactly against `program_id`. Manually uploaded IDLs are hidden unless `secure=false`. Anonymous responses are cached server-side for 30 s.",
+        "parameters": [
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            },
+            "description": "Free text over name, aliases, tags, category and description."
+          },
+          {
+            "$ref": "#/components/parameters/Page"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "recent",
+                "new"
+              ],
+              "default": "active"
+            },
+            "description": "Browse mode only."
+          },
+          {
+            "name": "verified",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "Only verified projects."
+          },
+          {
+            "name": "has_ai_docs",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1"
+              ]
+            },
+            "description": "Only projects with an AI analysis."
+          },
+          {
+            "$ref": "#/components/parameters/Secure"
+          },
+          {
+            "name": "uploaded",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "user"
+              ]
+            },
+            "description": "Only manually uploaded IDLs. Implies secure=false."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getProject",
+        "summary": "Get a project",
+        "description": "Returns one project with its latest IDL version, provenance, staleness, socials and category. Does not apply `secure`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "project"
+                  ],
+                  "properties": {
+                    "project": {
+                      "$ref": "#/components/schemas/Project"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/projects/by-program/{programId}": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getProjectByProgramId",
+        "summary": "Resolve a program ID",
+        "description": "Finds the project for a Solana program ID. If none exists, reads the on-chain Anchor IDL from mainnet-beta, creates a public project and returns a reduced project object (no provenance, idlStaleness or category fields). Projects whose latest IDL is a manual upload return 404 MANUAL_IDL_HIDDEN unless secure=false or the caller owns them.",
+        "parameters": [
+          {
+            "name": "programId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Base58 Solana program address."
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Secure"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project (full shape, or reduced shape on first auto-import).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "project"
+                  ],
+                  "properties": {
+                    "project": {
+                      "$ref": "#/components/schemas/Project"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "Manual IDL hidden (code MANUAL_IDL_HIDDEN), or not found on-chain / no Anchor IDL.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/RpcRateLimited"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/idl": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getProjectIdl",
+        "summary": "Get an IDL",
+        "description": "Latest raw IDL as stored (Anchor or Codama JSON), with provenance. Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "IDL.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "programId",
+                    "idl",
+                    "provenance"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programId": {
+                      "type": "string"
+                    },
+                    "idl": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "provenance": {
+                      "$ref": "#/components/schemas/Provenance"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/idl/{projectId}": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getIdlVersion",
+        "summary": "Get a specific IDL version",
+        "description": "One stored IDL version (latest when `version` is omitted). When served from the IDL cache, only projectId, idl, idlKind, idlSpecVersion and source=\"cache\" are returned.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "description": "IDL version number. Default: latest."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "IDL version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdlVersionResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/idl/{projectId}/versions": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listIdlVersions",
+        "summary": "List IDL versions",
+        "description": "Every stored IDL version, newest first.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "versions"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "versions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "version",
+                          "created_at"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "integer"
+                          },
+                          "created_at": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/instructions": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listInstructions",
+        "summary": "List instructions",
+        "description": "Parsed summary of every instruction. Public projects only (no owner access). Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Instructions.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "programId",
+                    "idlStandard",
+                    "instructions",
+                    "provenance"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "programId": {
+                      "type": "string"
+                    },
+                    "idlStandard": {
+                      "type": "string",
+                      "enum": [
+                        "anchor",
+                        "codama"
+                      ]
+                    },
+                    "idlSpecVersion": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "instructions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/InstructionSummary"
+                      }
+                    },
+                    "provenance": {
+                      "$ref": "#/components/schemas/Provenance"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/instructions/{name}": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getInstruction",
+        "summary": "Get an instruction",
+        "description": "One instruction with per-account `pda` and per-argument placeholder `defaultValue`. Name match is exact and case-sensitive. Public projects only. Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          },
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Instruction name exactly as in the IDL."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Instruction.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "programId",
+                    "instruction",
+                    "provenance"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programId": {
+                      "type": "string"
+                    },
+                    "instruction": {
+                      "$ref": "#/components/schemas/InstructionDetail"
+                    },
+                    "provenance": {
+                      "$ref": "#/components/schemas/Provenance"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/accounts": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listAccountTypes",
+        "summary": "List account types",
+        "description": "Account types from the IDL. Public projects only. Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account types.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "accounts"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "accounts": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AccountType"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/errors": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listErrors",
+        "summary": "List error codes",
+        "description": "Error codes from the IDL. Public projects only. Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Errors.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "errors"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "errors": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/IdlError"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/events": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listEvents",
+        "summary": "List events",
+        "description": "Events from the IDL. Public projects only. Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Events.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "events"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "events": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/IdlEvent"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/types": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listTypes",
+        "summary": "List custom types",
+        "description": "Custom types from the IDL. Public projects only. Anonymous responses cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Types.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "types"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "programName": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "types": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/IdlType"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/docs": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getProjectDocs",
+        "summary": "Get generated docs",
+        "description": "Markdown docs generated from the IDL, or the owner's custom docs. A provenance/staleness banner is prepended when it applies.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "json",
+                "md",
+                "markdown"
+              ],
+              "default": "json"
+            },
+            "description": "`md`/`markdown` returns text/plain Markdown."
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "true"
+              ]
+            },
+            "description": "Regenerate instead of serving cached docs."
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Docs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocsResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/projects/{projectId}/ai-analysis": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getAiAnalysis",
+        "summary": "Get AI analysis",
+        "description": "Latest AI-generated analysis. Returns 200 with `analysis: null` and a `message` when none exists.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Analysis or null.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "analysis"
+                  ],
+                  "properties": {
+                    "analysis": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/AiAnalysis"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/addresses": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listKnownAddresses",
+        "summary": "Get known addresses",
+        "description": "Addresses labelled by the project owner.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Known addresses.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "addresses"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "addresses": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "label",
+                          "address"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "address": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "created_at": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/{projectId}/external-apis": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listExternalApis",
+        "summary": "Get external API notes",
+        "description": "Third-party HTTP APIs documented by the project owner. Orquestra does not call or proxy them.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "External API endpoints.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "projectId",
+                    "endpoints"
+                  ],
+                  "properties": {
+                    "projectId": {
+                      "type": "string"
+                    },
+                    "endpoints": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ExternalApiEndpoint"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/project/{projectId}/llms.txt": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getLlmsTxt",
+        "summary": "Get llms.txt",
+        "description": "Plain-text Markdown for AI agents: endpoint header, known addresses, external APIs, AI instruction flows, cross-program accounts, then the full docs. Public projects only. Not rate limited. Cached 60 s.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "llms.txt content.",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/IdlCacheControl"
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Private project. Body: `Forbidden`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown project or no IDL. Body: `Not Found`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Body: `Failed to generate llms.txt`.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/updates": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "listIdlUpdates",
+        "summary": "List IDL updates",
+        "description": "On-chain IDL changes detected by the daily sync, newest first.",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Only updates for this project."
+          },
+          {
+            "$ref": "#/components/parameters/Page"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Update log page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "updates",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "updates": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/IdlUpdate"
+                      }
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/api/discovery/sitemap": {
+      "get": {
+        "tags": [
+          "Programs & IDL"
+        ],
+        "operationId": "getProgramSitemap",
+        "summary": "List all program IDs",
+        "description": "Program ID and last update of every public project, newest first. Manually uploaded IDLs excluded. Cache-Control: public, max-age=300. Not rate limited.",
+        "responses": {
+          "200": {
+            "description": "Sitemap entries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "entries",
+                    "generatedAt"
+                  ],
+                  "properties": {
+                    "entries": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "programId",
+                          "lastmod"
+                        ],
+                        "properties": {
+                          "programId": {
+                            "type": "string"
+                          },
+                          "lastmod": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "generatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tx/simulate": {
+      "post": {
+        "operationId": "simulateRawTransaction",
+        "summary": "Simulate a raw transaction",
+        "description": "Runs simulateTransaction with sigVerify: false (no signature needed). The blockhash is not replaced. RPC failures return 200 with success: false and the message in err. Rate limit: 30/min per IP, shared with the build endpoint. includeDiffs counts against the 60/min diff budget; over it the request runs without diffs (balanceChangesUnavailableReason: diff_rate_limited).",
+        "tags": [
+          "Transactions"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SimulateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Simulation result (also when the transaction or the RPC call failed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimulateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON, missing serializedTransaction, bad encoding, or RPC_URL_NOT_ALLOWED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded (30/min).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequests"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error, including undecodable base64/base58 text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tx/explain": {
+      "post": {
+        "operationId": "explainTransaction",
+        "summary": "Explain a transaction before signing",
+        "description": "Decodes a legacy, v0 (lookup tables resolved) or v1 transaction, or a web3.js-style transaction object (plain JSON or base58/base64 of it). Labels every instruction (built-in decoders + public Orquestra IDLs), simulates with sigVerify: false and replaceRecentBlockhash: true, computes balance diffs, decodes the error against the failing program, and returns risk signals plus signingWarning. At most 4 RPC calls per request. Rate limit: 5/min per IP; diffs count against the 60/min diff budget.",
+        "tags": [
+          "Transactions"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExplainRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Explanation. A failed simulation is still 200 (simulation.success: false).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExplainResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON, missing serializedTransaction, bad encoding, INVALID_TRANSACTION, or RPC_URL_NOT_ALLOWED.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Rate limit exceeded (5/min).",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequests"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "RPC_RATE_LIMITED while reading lookup tables.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TxErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health check",
+        "responses": {
+          "200": {
+            "description": "Service health payload"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "summary": "Streamable HTTP MCP endpoint",
+        "description": "Model Context Protocol server for AI agents. See https://orquestra.dev/docs/mcp",
+        "responses": {
+          "200": {
+            "description": "MCP response stream"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "ProjectId": {
+        "name": "projectId",
+        "in": "path",
+        "required": true,
+        "description": "Orquestra project ID.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "FlowSlug": {
+        "name": "slug",
+        "in": "path",
+        "required": true,
+        "description": "Flow slug (kebab-case).",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        }
+      },
+      "Page": {
+        "name": "page",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        },
+        "description": "Values above 100 are capped to 100."
+      },
+      "Secure": {
+        "name": "secure",
+        "in": "query",
+        "schema": {
+          "type": "string",
+          "default": "true"
+        },
+        "description": "`false`, `0` or `no` includes projects whose latest IDL was uploaded manually."
+      }
+    },
+    "responses": {
+      "ProjectNotFound": {
+        "description": "Unknown project, or a private project the caller does not own.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            },
+            "example": {
+              "error": "Project not found or not public"
+            }
+          }
+        }
+      },
+      "ErrorWithDetails": {
+        "description": "Server-side or upstream failure.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ApiError"
+            }
+          }
+        }
+      },
+      "RpcRateLimited": {
+        "description": "Shared Solana RPC rate limit reached. A Retry-After header is set.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "error",
+                "code",
+                "retryAfter"
+              ],
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string",
+                  "const": "RPC_RATE_LIMITED"
+                },
+                "retryAfter": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "FlowTooManyRequests": {
+        "description": "General API rate limit exceeded (100 / 60 s per IP, shared with /api/*).",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-RateLimit-Limit": {
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-RateLimit-Remaining": {
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-RateLimit-Reset": {
+            "description": "Unix seconds.",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "error",
+                "message",
+                "retryAfter"
+              ],
+              "properties": {
+                "error": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryAfter": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      },
+      "FlowSystemError": {
+        "description": "system_error: server-side failure. Not necessarily caused by the flow or inputs.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/FlowError"
+            }
+          }
+        }
+      },
+      "FlowRpcRateLimitedGeneric": {
+        "description": "Solana RPC out of quota.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RpcRateLimited"
+            }
+          }
+        }
+      },
+      "BadRequest": {
+        "description": "Invalid input.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "Private project; caller is not the owner. Body: `Access denied`.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Not found, or private and caller is not the owner.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ServerError": {
+        "description": "Server error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "Over 100 requests per minute per IP on /api/*.",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-RateLimit-Limit": {
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-RateLimit-Remaining": {
+            "schema": {
+              "type": "integer"
+            }
+          },
+          "X-RateLimit-Reset": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Unix seconds."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/RateLimitError"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "ApiError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "details": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "field",
+                    "message"
+                  ],
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "address": {
+            "type": "string"
+          },
+          "cluster": {
+            "$ref": "#/components/schemas/Cluster"
+          }
+        }
+      },
+      "Cluster": {
+        "type": "string",
+        "enum": [
+          "mainnet-beta",
+          "devnet",
+          "testnet",
+          "custom"
+        ]
+      },
+      "PdaSeedSchema": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "const, arg, account or account_field (other IDL seed kinds are passed through)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Key to use in seedValues."
+          },
+          "description": {
+            "type": "string",
+            "description": "Constant seed as text, 0x-hex, or program_id."
+          },
+          "type": {
+            "type": "string",
+            "description": "Declared seed type when resolvable, e.g. u64, pubkey, string."
+          }
+        }
+      },
+      "PdaAccountInfo": {
+        "type": "object",
+        "required": [
+          "instruction",
+          "account",
+          "seeds",
+          "customProgram"
+        ],
+        "properties": {
+          "instruction": {
+            "type": "string",
+            "description": "Declaring instruction; empty string for Codama program.pdas entries."
+          },
+          "account": {
+            "type": "string"
+          },
+          "seeds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PdaSeedSchema"
+            }
+          },
+          "customProgram": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Program the PDA is derived under when it is not the project's program."
+          }
+        }
+      },
+      "PdaListResponse": {
+        "type": "object",
+        "required": [
+          "projectId",
+          "programId",
+          "pdaAccounts"
+        ],
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "programId": {
+            "type": "string"
+          },
+          "pdaAccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PdaAccountInfo"
+            }
+          }
+        }
+      },
+      "PdaDeriveRequest": {
+        "type": "object",
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "instruction": {
+            "type": "string",
+            "default": "",
+            "description": "Required for Anchor. Ignored for Codama v1. Narrows the lookup for Codama v2."
+          },
+          "account": {
+            "type": "string",
+            "description": "Account name from GET /pda, or a Codama PDA name."
+          },
+          "seedValues": {
+            "type": "object",
+            "default": {},
+            "description": "Seed values keyed by seed name. Pubkeys as base58; integers as number or decimal string (little-endian at declared width); strings as raw UTF-8; bool; Codama bytes as base64.",
+            "additionalProperties": true
+          }
+        }
+      },
+      "PdaDerivedSeed": {
+        "type": "object",
+        "required": [
+          "kind",
+          "hex"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "value": {},
+          "hex": {
+            "type": "string",
+            "description": "Exact seed bytes, hex."
+          }
+        }
+      },
+      "PdaDeriveResponse": {
+        "type": "object",
+        "required": [
+          "pda",
+          "bump",
+          "programId",
+          "seeds"
+        ],
+        "properties": {
+          "pda": {
+            "type": "string"
+          },
+          "bump": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "programId": {
+            "type": "string",
+            "description": "Program the address was derived under."
+          },
+          "seeds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PdaDerivedSeed"
+            }
+          }
+        }
+      },
+      "FetchedAccount": {
+        "type": "object",
+        "required": [
+          "address",
+          "accountType",
+          "programId",
+          "lamports",
+          "executable",
+          "rentEpoch",
+          "cluster",
+          "slot",
+          "data",
+          "raw"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "accountType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "programId": {
+            "type": "string",
+            "description": "Account owner reported by the RPC. Not checked against the project's program."
+          },
+          "lamports": {
+            "type": "integer"
+          },
+          "executable": {
+            "type": "boolean"
+          },
+          "rentEpoch": {
+            "type": "number"
+          },
+          "cluster": {
+            "$ref": "#/components/schemas/Cluster"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "data": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "raw": {
+            "type": "string",
+            "description": "Account data, base64."
+          },
+          "valueLabels": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Codama v2 only."
+          },
+          "parseError": {
+            "type": "string"
+          }
+        }
+      },
+      "MemcmpFilter": {
+        "type": "object",
+        "required": [
+          "offset",
+          "bytes"
+        ],
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Base58-encoded bytes."
+          }
+        }
+      },
+      "FieldFilter": {
+        "type": "object",
+        "required": [
+          "field",
+          "bytes"
+        ],
+        "properties": {
+          "field": {
+            "type": "string",
+            "minLength": 1,
+            "description": "IDL field name; dot path for nested struct fields."
+          },
+          "bytes": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Base58-encoded bytes."
+          }
+        }
+      },
+      "ProgramAccountsQuery": {
+        "type": "object",
+        "description": "At least one of accountType, dataSize, memcmp, fieldFilters, paginationKey, changedSinceSlot is required.",
+        "properties": {
+          "accountType": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fieldFilters": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/FieldFilter"
+            },
+            "description": "Requires accountType."
+          },
+          "memcmp": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/MemcmpFilter"
+            }
+          },
+          "dataSize": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 25
+          },
+          "paginationKey": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Helius getProgramAccountsV2 cursor."
+          },
+          "changedSinceSlot": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Helius getProgramAccountsV2 only."
+          },
+          "includeRaw": {
+            "type": "boolean",
+            "default": false
+          },
+          "network": {
+            "type": "string",
+            "default": "mainnet-beta",
+            "description": "mainnet-beta, devnet, testnet, or an allowlisted https RPC URL."
+          },
+          "rpcUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Allowlisted https RPC URL. Takes precedence over network."
+          }
+        }
+      },
+      "AppliedFilter": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "dataSize"
+            ],
+            "properties": {
+              "type": {
+                "const": "dataSize"
+              },
+              "dataSize": {
+                "type": "integer"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "offset",
+              "bytes",
+              "source"
+            ],
+            "properties": {
+              "type": {
+                "const": "memcmp"
+              },
+              "offset": {
+                "type": "integer"
+              },
+              "bytes": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "description": "accountType:<name>, field:<name>, or memcmp."
+              }
+            }
+          }
+        ]
+      },
+      "ProgramAccount": {
+        "type": "object",
+        "required": [
+          "address",
+          "lamports",
+          "owner",
+          "executable",
+          "rentEpoch",
+          "accountType",
+          "data"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "lamports": {
+            "type": "integer"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "executable": {
+            "type": "boolean"
+          },
+          "rentEpoch": {
+            "type": "number"
+          },
+          "accountType": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "data": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "raw": {
+            "type": "string",
+            "description": "Base64. Present with includeRaw, on parse failure, or when no type matched."
+          },
+          "parseError": {
+            "type": "string"
+          }
+        }
+      },
+      "ProgramAccountsQueryResponse": {
+        "type": "object",
+        "required": [
+          "projectId",
+          "programId",
+          "cluster",
+          "slot",
+          "paginationKey",
+          "rpcMethod",
+          "rpcPages",
+          "scanIncomplete",
+          "filtersApplied",
+          "count",
+          "accounts"
+        ],
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "programId": {
+            "type": "string"
+          },
+          "cluster": {
+            "$ref": "#/components/schemas/Cluster"
+          },
+          "slot": {
+            "type": "integer"
+          },
+          "paginationKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rpcMethod": {
+            "type": "string",
+            "enum": [
+              "getProgramAccounts",
+              "getProgramAccountsV2"
+            ]
+          },
+          "rpcPages": {
+            "type": "integer"
+          },
+          "scanIncomplete": {
+            "type": "boolean"
+          },
+          "filtersApplied": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppliedFilter"
+            }
+          },
+          "count": {
+            "type": "integer"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProgramAccount"
+            }
+          }
+        }
+      },
+      "AccountMetaInput": {
+        "type": "object",
+        "required": [
+          "pubkey"
+        ],
+        "properties": {
+          "pubkey": {
+            "type": "string",
+            "description": "Base58 public key."
+          },
+          "isSigner": {
+            "type": "boolean",
+            "default": false
+          },
+          "isWritable": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "TxV1Config": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "txVersion v1 only. Unknown fields are rejected. Unset limits are measured by simulation (+10%) or fall back to protocol maxima.",
+        "properties": {
+          "priorityFeeLamports": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              }
+            ],
+            "description": "TOTAL priority fee in lamports (not per-CU). Default 0. Max u64."
+          },
+          "computeUnitLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1400000
+          },
+          "loadedAccountsDataSizeLimit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "heapSize": {
+            "type": "integer",
+            "minimum": 32768,
+            "maximum": 262144,
+            "multipleOf": 1024
+          }
+        }
+      },
+      "BuildTransactionRequest": {
+        "type": "object",
+        "required": [
+          "accounts",
+          "args",
+          "feePayer"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Account name -> base58 public key. Anchor rejects unknown names. Codama v1 fills accounts with a fixed-address default; Codama v2 also derives PDAs, payer/identity (= feePayer), program ids and data-path accounts."
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Argument name -> value. Send {} when the instruction has none. u64/i64/u128/i128 accept numbers or decimal strings (use strings above 2^53-1); pubkeys are base58; option None is null (Anchor requires the key to be present); vec/array are arrays; structs are objects; bytes are byte arrays (Codama v2 also base64). Enums only for Codama v2: \"Variant\", {\"Variant\": data} or {\"__kind\": \"Variant\", ...}."
+          },
+          "feePayer": {
+            "type": "string",
+            "description": "Base58 public key of the fee payer. Also pays rent for create-ATA instructions."
+          },
+          "recentBlockhash": {
+            "type": "string",
+            "description": "Blockhash to embed. Omitted: fetched with getLatestBlockhash (finalized) on the resolved RPC; may be reused for up to 15 s."
+          },
+          "network": {
+            "type": "string",
+            "default": "mainnet-beta",
+            "description": "mainnet-beta | mainnet | devnet | testnet, or an https RPC URL (allowlisted). Unknown names fall back to mainnet-beta."
+          },
+          "rpcUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Explicit https RPC URL; overrides network. Must be allowlisted (Solana public clusters, *.helius-rpc.com, *.quiknode.pro, *.rpcpool.com)."
+          },
+          "simulate": {
+            "type": "boolean",
+            "default": false,
+            "description": "Run simulateTransaction (sigVerify false, processed) on the same RPC."
+          },
+          "includeDiffs": {
+            "type": "boolean",
+            "default": false,
+            "description": "With simulate: true, also return balanceChanges. 60/min per IP budget."
+          },
+          "ensureAtas": {
+            "type": "boolean",
+            "default": true,
+            "description": "Prepend idempotent create-ATA instructions for missing associated token accounts owned by the fee payer or another signer, when the ATA, its mint and the Token/Token-2022 program are accounts of the instruction. Rent paid by feePayer. Set false when the program inits the ATA itself."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "base58",
+              "base64"
+            ],
+            "description": "Encoding of serializedTransaction and transaction. Default base58 (base64 for v1). base58 is rejected above 1232 bytes."
+          },
+          "txVersion": {
+            "type": "string",
+            "enum": [
+              "legacy",
+              "v0",
+              "v1"
+            ],
+            "default": "legacy",
+            "description": "legacy and v0: 1232 bytes. v1 (SIMD-0385): 4096 bytes, 64 inline accounts, 64 instructions, 12 signatures, no lookup tables; starts with byte 0x81."
+          },
+          "txConfig": {
+            "$ref": "#/components/schemas/TxV1Config"
+          },
+          "remainingAccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountMetaInput"
+            },
+            "description": "Codama IDLs only (ignored for Anchor IDLs on this endpoint). Appended after the instruction's accounts, in order."
+          },
+          "namedRemainingAccounts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AccountMetaInput"
+                  }
+                ]
+              }
+            },
+            "description": "Codama v2 only. Remaining-account group identifier -> pubkeys or account metas. Appended in IDL order, before remainingAccounts."
+          },
+          "secure": {
+            "oneOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": true,
+            "description": "false (or \"false\", \"0\", \"no\") allows building from a manually uploaded IDL."
+          }
+        }
+      },
+      "AccountInfo": {
+        "type": "object",
+        "required": [
+          "name",
+          "pubkey",
+          "isSigner",
+          "isWritable"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "IDL account name, or remaining[n]."
+          },
+          "pubkey": {
+            "type": "string"
+          },
+          "isSigner": {
+            "type": "boolean"
+          },
+          "isWritable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AtaRef": {
+        "type": "object",
+        "required": [
+          "ata",
+          "owner",
+          "mint",
+          "tokenProgram"
+        ],
+        "properties": {
+          "ata": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "mint": {
+            "type": "string"
+          },
+          "tokenProgram": {
+            "type": "string"
+          }
+        }
+      },
+      "DecodedError": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "msg"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          }
+        }
+      },
+      "IdlProvenance": {
+        "type": "object",
+        "required": [
+          "origin",
+          "idlSource",
+          "verifiedOnChain",
+          "notice"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "enum": [
+              "onchain",
+              "manual"
+            ]
+          },
+          "idlSource": {
+            "type": "string",
+            "enum": [
+              "anchor",
+              "pmp",
+              "manual"
+            ]
+          },
+          "verifiedOnChain": {
+            "type": "boolean"
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Non-null for manually uploaded IDLs; show it to the signer."
+          }
+        }
+      },
+      "BalanceChanges": {
+        "type": "object",
+        "required": [
+          "feeLamports",
+          "feeExact",
+          "sol",
+          "tokens",
+          "createdAccounts",
+          "closedAccounts",
+          "ownerChanges",
+          "truncated",
+          "approximate",
+          "slotGap",
+          "preSlot",
+          "simulationSlot",
+          "warnings"
+        ],
+        "properties": {
+          "feeLamports": {
+            "type": "string"
+          },
+          "feeExact": {
+            "type": "boolean"
+          },
+          "sol": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SolChange"
+            }
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenChange"
+            }
+          },
+          "createdAccounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "address",
+                "owner",
+                "lamports",
+                "space"
+              ],
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "lamports": {
+                  "type": "string"
+                },
+                "space": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "closedAccounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "address",
+                "previousOwner",
+                "lamports"
+              ],
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "previousOwner": {
+                  "type": "string"
+                },
+                "lamports": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "ownerChanges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "address",
+                "from",
+                "to"
+              ],
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "More than 64 writable accounts; only the first 64 were compared."
+          },
+          "approximate": {
+            "type": "boolean"
+          },
+          "slotGap": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "preSlot": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "simulationSlot": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffWarning"
+            }
+          }
+        }
+      },
+      "BuildTransactionResponse": {
+        "type": "object",
+        "required": [
+          "transaction",
+          "serializedTransaction",
+          "encoding",
+          "message",
+          "accounts",
+          "instruction",
+          "estimatedFee",
+          "network",
+          "rpcUrlHost",
+          "recentBlockhash",
+          "blockhashSource",
+          "wireFormat",
+          "simulationError",
+          "simulationLogs",
+          "riskLevel",
+          "riskReasons",
+          "decodedError",
+          "provenance"
+        ],
+        "properties": {
+          "transaction": {
+            "type": "string",
+            "description": "JSON summary {feePayer, recentBlockhash, instructions:[{programId, keys, data(base58)}]} encoded in `encoding`. Not a Solana transaction; do not sign it."
+          },
+          "serializedTransaction": {
+            "type": "string",
+            "description": "Unsigned wire transaction in `encoding`. This is what you sign and send."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "base58",
+              "base64"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "Short description; Codama v2 interpolated intent when available."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountInfo"
+            }
+          },
+          "instruction": {
+            "type": "object",
+            "required": [
+              "name",
+              "programId",
+              "data",
+              "accounts"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "programId": {
+                "type": "string"
+              },
+              "data": {
+                "type": "string",
+                "description": "Hex: discriminator + encoded args."
+              },
+              "accounts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AccountInfo"
+                }
+              }
+            }
+          },
+          "createdAssociatedTokenAccounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtaRef"
+            },
+            "description": "Present only when create-ATA instructions were prepended (ensureAtas)."
+          },
+          "estimatedFee": {
+            "type": "integer",
+            "description": "Lamports: 5000 per signature; v1 adds txConfig.priorityFeeLamports."
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "mainnet-beta",
+              "devnet",
+              "testnet",
+              "custom"
+            ]
+          },
+          "rpcUrlHost": {
+            "type": "string",
+            "description": "Host only; never the full URL."
+          },
+          "recentBlockhash": {
+            "type": "string"
+          },
+          "lastValidBlockHeight": {
+            "type": "integer",
+            "description": "Present when the server fetched the blockhash."
+          },
+          "blockhashSource": {
+            "type": "string",
+            "enum": [
+              "client",
+              "rpc"
+            ]
+          },
+          "wireFormat": {
+            "type": "string",
+            "enum": [
+              "legacy",
+              "v0",
+              "v1"
+            ]
+          },
+          "simulationError": {
+            "description": "RPC err value or an error message string; null when simulation succeeded or was not requested."
+          },
+          "simulationLogs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "riskLevel": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "riskReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Heuristic reasons plus build notes (ATAs added, v1 limit choices)."
+          },
+          "decodedError": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecodedError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "intent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Codama v2 only."
+          },
+          "resolvedArgs": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Codama v2 only. Big integers as strings, bytes as base64."
+          },
+          "simulationReturnData": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "programId": {
+                    "type": "string"
+                  },
+                  "data": {
+                    "type": "string",
+                    "description": "base64"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Codama v2 with simulate: true."
+          },
+          "balanceChanges": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BalanceChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with simulate and includeDiffs."
+          },
+          "balanceChangesUnavailableReason": {
+            "type": "string",
+            "enum": [
+              "rpc_cooling_down",
+              "rpc_rate_limited",
+              "rpc_budget",
+              "pre_state_failed",
+              "simulation_failed",
+              "simulation_error",
+              "no_accounts_returned",
+              "invalid_params",
+              "diff_rate_limited",
+              "diff_error"
+            ]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/IdlProvenance"
+          }
+        }
+      },
+      "BuildError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "TX_OPTION_INVALID",
+              "RPC_URL_NOT_ALLOWED",
+              "MANUAL_IDL_BLOCKED",
+              "RPC_RATE_LIMITED",
+              "CODAMA_V2_DISABLED"
+            ]
+          },
+          "details": {
+            "description": "Array of problem strings (invalid build request) or a message string (500 / Codama not found).",
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "missing": {
+            "type": "object",
+            "description": "Codama v2 missing input.",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "account",
+                  "argument"
+                ]
+              },
+              "names": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "retryAfter": {
+            "type": "integer",
+            "description": "Seconds (RPC_RATE_LIMITED)."
+          }
+        }
+      },
+      "RateLimitError": {
+        "type": "object",
+        "required": [
+          "error",
+          "message",
+          "retryAfter"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "const": "Too Many Requests"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        }
+      },
+      "FlowInputSpec": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "pubkey",
+              "u64",
+              "u32",
+              "u16",
+              "u8",
+              "i64",
+              "i32",
+              "string",
+              "bool",
+              "bps"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "default": {
+            "description": "Used when the input is missing or null."
+          }
+        },
+        "additionalProperties": true
+      },
+      "FlowOutputSpec": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "transaction",
+              "transaction[]",
+              "json",
+              "u64",
+              "string",
+              "bool"
+            ]
+          },
+          "description": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      },
+      "FlowMeta": {
+        "type": "object",
+        "required": [
+          "slug",
+          "name",
+          "intent"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string"
+          },
+          "programs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Informational; not enforced."
+          }
+        }
+      },
+      "FlowSummary": {
+        "type": "object",
+        "required": [
+          "slug",
+          "intent",
+          "protocol",
+          "tier",
+          "meta",
+          "inputs",
+          "outputs"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "instruction",
+              "intent",
+              "composed"
+            ]
+          },
+          "meta": {
+            "$ref": "#/components/schemas/FlowMeta"
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FlowInputSpec"
+            }
+          },
+          "outputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FlowOutputSpec"
+            }
+          },
+          "iconUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Logo of meta.programs[0], when known."
+          }
+        }
+      },
+      "FlowEstimateRequest": {
+        "type": "object",
+        "properties": {
+          "inputs": {
+            "type": "object",
+            "additionalProperties": true,
+            "default": {},
+            "description": "Input name to value, per the flow's inputs. Send u64/i64 as strings."
+          },
+          "network": {
+            "type": "string",
+            "default": "mainnet",
+            "description": "mainnet, mainnet-beta, devnet, testnet, or an allowlisted https RPC URL. Unknown names fall back to mainnet."
+          },
+          "rpcUrlOverride": {
+            "type": "string",
+            "format": "uri",
+            "description": "Allowlisted https RPC URL. Takes precedence over network."
+          },
+          "txVersion": {
+            "type": "string",
+            "enum": [
+              "legacy",
+              "v0",
+              "v1"
+            ],
+            "description": "Run-level transaction format. Default: the compose step's own setting, else v0."
+          },
+          "includeDiffs": {
+            "type": "boolean",
+            "default": false,
+            "description": "Add balanceChanges to each simulation. Uses the 60 / 60 s diff budget."
+          }
+        }
+      },
+      "FlowInstruction": {
+        "type": "object",
+        "required": [
+          "programId",
+          "keys",
+          "data"
+        ],
+        "properties": {
+          "programId": {
+            "type": "string"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "pubkey",
+                "isSigner",
+                "isWritable"
+              ],
+              "properties": {
+                "pubkey": {
+                  "type": "string"
+                },
+                "isSigner": {
+                  "type": "boolean"
+                },
+                "isWritable": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "data": {
+            "type": "string",
+            "description": "Base64."
+          }
+        }
+      },
+      "DiffWarning": {
+        "type": "object",
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "high_value_outflow",
+              "approximate_diff",
+              "diff_truncated",
+              "confidential_balance"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "FlowBalanceChanges": {
+        "type": "object",
+        "required": [
+          "feeLamports",
+          "feeExact",
+          "sol",
+          "tokens",
+          "createdAccounts",
+          "closedAccounts",
+          "ownerChanges",
+          "truncated",
+          "approximate",
+          "slotGap",
+          "preSlot",
+          "simulationSlot",
+          "warnings"
+        ],
+        "properties": {
+          "feeLamports": {
+            "type": "string"
+          },
+          "feeExact": {
+            "type": "boolean"
+          },
+          "sol": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "preLamports": {
+                  "type": "string"
+                },
+                "postLamports": {
+                  "type": "string"
+                },
+                "deltaLamports": {
+                  "type": "string"
+                },
+                "netDeltaLamports": {
+                  "type": "string"
+                },
+                "netDeltaSol": {
+                  "type": "string"
+                },
+                "isSigner": {
+                  "type": "boolean"
+                },
+                "isFeePayer": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "mint": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "programId": {
+                  "type": "string"
+                },
+                "preAmount": {
+                  "type": "string"
+                },
+                "postAmount": {
+                  "type": "string"
+                },
+                "rawDelta": {
+                  "type": "string"
+                },
+                "uiDelta": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "decimals": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "ownerIsSigner": {
+                  "type": "boolean"
+                },
+                "isNative": {
+                  "type": "boolean"
+                },
+                "confidential": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "createdAccounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "owner": {
+                  "type": "string"
+                },
+                "lamports": {
+                  "type": "string"
+                },
+                "space": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "closedAccounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "previousOwner": {
+                  "type": "string"
+                },
+                "lamports": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "ownerChanges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "address": {
+                  "type": "string"
+                },
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "approximate": {
+            "type": "boolean"
+          },
+          "slotGap": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "preSlot": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "simulationSlot": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffWarning"
+            }
+          }
+        }
+      },
+      "FlowComposedTransaction": {
+        "type": "object",
+        "required": [
+          "unsignedTransaction",
+          "wireFormat",
+          "instructionCount"
+        ],
+        "properties": {
+          "unsignedTransaction": {
+            "type": "string",
+            "description": "Base64 unsigned wire transaction."
+          },
+          "unsignedTransactionBase58": {
+            "type": "string",
+            "description": "Same bytes, base58. Only when the compose step sets encoding base58."
+          },
+          "wireFormat": {
+            "type": "string",
+            "enum": [
+              "legacy",
+              "v0",
+              "v1"
+            ]
+          },
+          "instructionCount": {
+            "type": "integer"
+          },
+          "simulation": {
+            "type": "object",
+            "description": "Absent when the compose step disables simulation.",
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "computeUnits": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "logs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "err": {},
+              "balanceChanges": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/FlowBalanceChanges"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "balanceChangesUnavailableReason": {
+                "type": "string",
+                "enum": [
+                  "rpc_cooling_down",
+                  "rpc_rate_limited",
+                  "rpc_budget",
+                  "pre_state_failed",
+                  "simulation_failed",
+                  "simulation_error",
+                  "no_accounts_returned",
+                  "invalid_params",
+                  "diff_rate_limited",
+                  "diff_error"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "FlowComposeOutput": {
+        "type": "object",
+        "description": "Output of a solana.compose_transaction step. Find it in outputs as the step output that has a transactions array.",
+        "required": [
+          "transactions",
+          "risk"
+        ],
+        "properties": {
+          "transactions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowComposedTransaction"
+            }
+          },
+          "risk": {
+            "type": "object",
+            "required": [
+              "level",
+              "reasons"
+            ],
+            "properties": {
+              "level": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "FlowEstimateSuccess": {
+        "type": "object",
+        "required": [
+          "ok",
+          "watermark",
+          "outputs"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "watermark": {
+            "const": "estimate"
+          },
+          "outputs": {
+            "type": "object",
+            "description": "Every executed step's output, keyed by step id (author-chosen). Skipped steps are absent. Compose steps return FlowComposeOutput.",
+            "additionalProperties": true
+          },
+          "balanceChangesUnavailableReason": {
+            "const": "diff_rate_limited",
+            "description": "Present only when includeDiffs was requested and the diff budget was exhausted."
+          }
+        },
+        "example": {
+          "ok": true,
+          "watermark": "estimate",
+          "outputs": {
+            "dstAta": {
+              "address": "FGETo8T8wMcN2wCjav8VK6eh3dLk63evNDPxzLSJra8B",
+              "exists": true,
+              "createIx": null,
+              "tokenProgram": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+            },
+            "tx": {
+              "transactions": [
+                {
+                  "unsignedTransaction": "AQAAAAAA...",
+                  "wireFormat": "v0",
+                  "instructionCount": 1,
+                  "simulation": {
+                    "success": true,
+                    "computeUnits": 105,
+                    "logs": [],
+                    "err": null
+                  }
+                }
+              ],
+              "risk": {
+                "level": "medium",
+                "reasons": [
+                  "2 writable account(s) across 1 instruction(s)"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "FlowError": {
+        "type": "object",
+        "required": [
+          "ok",
+          "kind",
+          "reason"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "watermark": {
+            "const": "estimate",
+            "description": "Present on /estimate not_found responses."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "not_found",
+              "invalid_input",
+              "system_error"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "FlowRunError": {
+        "type": "object",
+        "required": [
+          "ok",
+          "watermark",
+          "kind",
+          "reason",
+          "nodeId",
+          "partialOutputs"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "watermark": {
+            "const": "estimate"
+          },
+          "kind": {
+            "const": "run_error"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Failing step id; null for budget/time failures."
+          },
+          "partialOutputs": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "FlowRpcRateLimited": {
+        "type": "object",
+        "required": [
+          "ok",
+          "watermark",
+          "kind",
+          "code",
+          "reason",
+          "retryAfter",
+          "nodeId"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "watermark": {
+            "const": "estimate"
+          },
+          "kind": {
+            "const": "rpc_rate_limited"
+          },
+          "code": {
+            "const": "RPC_RATE_LIMITED"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "retryAfter": {
+            "type": "integer"
+          },
+          "nodeId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RpcRateLimited": {
+        "type": "object",
+        "required": [
+          "error",
+          "code",
+          "retryAfter"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "const": "RPC_RATE_LIMITED"
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "Present on some errors, e.g. MANUAL_IDL_HIDDEN, RPC_RATE_LIMITED."
+          },
+          "details": {
+            "type": "string"
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        }
+      },
+      "Pagination": {
+        "type": "object",
+        "required": [
+          "page",
+          "limit",
+          "total",
+          "totalPages"
+        ],
+        "properties": {
+          "page": {
+            "type": "integer"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "totalPages": {
+            "type": "integer"
+          }
+        }
+      },
+      "Provenance": {
+        "type": "object",
+        "required": [
+          "origin",
+          "idlSource",
+          "verifiedOnChain",
+          "notice"
+        ],
+        "properties": {
+          "origin": {
+            "type": "string",
+            "enum": [
+              "onchain",
+              "manual"
+            ]
+          },
+          "idlSource": {
+            "type": "string",
+            "enum": [
+              "anchor",
+              "pmp",
+              "manual"
+            ]
+          },
+          "verifiedOnChain": {
+            "type": "boolean"
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "IdlStaleness": {
+        "type": "object",
+        "required": [
+          "stale",
+          "programId",
+          "programDataAddress",
+          "programDeploySlot",
+          "programDeployedAt",
+          "idlVersion",
+          "idlCreatedAt",
+          "checkedAt"
+        ],
+        "properties": {
+          "stale": {
+            "type": "boolean"
+          },
+          "programId": {
+            "type": "string"
+          },
+          "programDataAddress": {
+            "type": "string"
+          },
+          "programDeploySlot": {
+            "type": "integer"
+          },
+          "programDeployedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idlVersion": {
+            "type": "integer"
+          },
+          "idlCreatedAt": {
+            "type": "string"
+          },
+          "checkedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "ProjectListItem": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "program_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "program_id": {
+            "type": "string"
+          },
+          "is_public": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "is_verified": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "category": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "string",
+            "description": "Comma-separated."
+          },
+          "aliases": {
+            "type": "string",
+            "description": "Comma-separated."
+          },
+          "icon_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Browse mode only."
+          },
+          "website": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Browse mode only."
+          },
+          "category_source": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Browse mode only."
+          },
+          "unique_users_7d": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "tx_count_7d": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "fees_sol_7d": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "has_ai_docs": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "relevance_score": {
+            "type": "number",
+            "description": "Search mode only."
+          },
+          "match_type": {
+            "type": "string",
+            "enum": [
+              "name",
+              "aliases",
+              "tags",
+              "category",
+              "description"
+            ],
+            "description": "Search mode only."
+          }
+        }
+      },
+      "ProjectListResponse": {
+        "type": "object",
+        "required": [
+          "projects",
+          "pagination"
+        ],
+        "properties": {
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectListItem"
+            }
+          },
+          "pagination": {
+            "$ref": "#/components/schemas/Pagination"
+          },
+          "search": {
+            "type": "object",
+            "description": "Present only when `search` was set.",
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "relevance_ranked": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "Project": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "program_id",
+          "is_public",
+          "latestVersion",
+          "isOwner"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "program_id": {
+            "type": "string"
+          },
+          "is_public": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "is_verified": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ]
+          },
+          "verified_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "custom_docs": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latestVersion": {
+            "type": "integer",
+            "description": "0 when no IDL is stored."
+          },
+          "latestVersionDate": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "idlStaleness": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IdlStaleness"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "socials": {
+            "type": "object",
+            "properties": {
+              "website": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "twitter": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "discord": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "telegram": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "github": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "categoryTags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "iconUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isVerifiedIdentity": {
+            "type": "boolean"
+          },
+          "apiKeyCount": {
+            "type": "integer",
+            "description": "0 unless the caller owns the project."
+          },
+          "isOwner": {
+            "type": "boolean"
+          }
+        }
+      },
+      "IdlVersionResponse": {
+        "type": "object",
+        "required": [
+          "projectId",
+          "idl",
+          "idlKind"
+        ],
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "projectName": {
+            "type": "string",
+            "description": "Absent on cache hits."
+          },
+          "programId": {
+            "type": "string",
+            "description": "Absent on cache hits."
+          },
+          "version": {
+            "type": "integer",
+            "description": "Absent on cache hits."
+          },
+          "idl": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "idlKind": {
+            "type": "string",
+            "enum": [
+              "anchor",
+              "codama-v1",
+              "codama-v2"
+            ]
+          },
+          "idlSpecVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cpiMd": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absent on cache hits."
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "Absent on cache hits."
+          },
+          "source": {
+            "type": "string",
+            "const": "cache",
+            "description": "Present only on cache hits."
+          }
+        }
+      },
+      "InstructionAccount": {
+        "type": "object",
+        "required": [
+          "name",
+          "isMut",
+          "isSigner",
+          "isOptional"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "isMut": {
+            "type": "boolean"
+          },
+          "isSigner": {
+            "type": "boolean"
+          },
+          "isOptional": {
+            "type": "boolean"
+          }
+        }
+      },
+      "InstructionArg": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "isDefinedType"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "isDefinedType": {
+            "type": "boolean"
+          },
+          "definedTypeName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fields": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "isDefinedType": {
+                  "type": "boolean"
+                },
+                "nestedFields": {}
+              }
+            }
+          }
+        }
+      },
+      "InstructionSummary": {
+        "type": "object",
+        "required": [
+          "name",
+          "accountCount",
+          "argCount",
+          "accounts",
+          "args"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "accountCount": {
+            "type": "integer"
+          },
+          "argCount": {
+            "type": "integer"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstructionAccount"
+            }
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstructionArg"
+            }
+          }
+        }
+      },
+      "InstructionDetail": {
+        "type": "object",
+        "required": [
+          "name",
+          "accounts",
+          "args"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/InstructionAccount"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "pda": {
+                      "description": "IDL PDA seed definition, or null. Always null for Codama."
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/InstructionArg"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "defaultValue": {
+                      "description": "Placeholder value for the type. Always null for Codama."
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "TypedField": {
+        "type": "object",
+        "required": [
+          "name",
+          "type"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Codama only."
+          }
+        }
+      },
+      "AccountType": {
+        "type": "object",
+        "required": [
+          "name",
+          "fields"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discriminator": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "discriminatorKind": {
+            "type": "string",
+            "description": "Codama only."
+          },
+          "discriminatorValue": {
+            "description": "Codama only."
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Codama only."
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypedField"
+            }
+          }
+        }
+      },
+      "IdlError": {
+        "type": "object",
+        "required": [
+          "code",
+          "name"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          }
+        }
+      },
+      "IdlEvent": {
+        "type": "object",
+        "required": [
+          "name",
+          "fields"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "discriminator": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypedField"
+            }
+          }
+        }
+      },
+      "IdlType": {
+        "type": "object",
+        "required": [
+          "name",
+          "kind",
+          "fields"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TypedField"
+            }
+          }
+        }
+      },
+      "DocsResponse": {
+        "type": "object",
+        "required": [
+          "projectId",
+          "docs",
+          "provenance",
+          "isCustom"
+        ],
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "docs": {
+            "type": "string",
+            "description": "Markdown, with provenance/staleness banner when applicable."
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/Provenance"
+          },
+          "isCustom": {
+            "type": "boolean"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "summary-cache",
+              "cache"
+            ]
+          },
+          "sections": {
+            "type": "object",
+            "properties": {
+              "overview": {
+                "type": "string"
+              },
+              "instructions": {
+                "type": "string"
+              },
+              "accounts": {
+                "type": "string"
+              },
+              "programAccounts": {
+                "type": "string"
+              },
+              "types": {
+                "type": "string"
+              },
+              "errors": {
+                "type": "string"
+              },
+              "events": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AiAnalysis": {
+        "type": "object",
+        "required": [
+          "id",
+          "projectId",
+          "shortDescription",
+          "detailedAnalysis"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "projectId": {
+            "type": "string"
+          },
+          "idlVersionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "idlVersion": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "shortDescription": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detailedAnalysis": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "summary": {
+                "type": "string"
+              },
+              "tags": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "instructionCount": {
+                "type": "integer"
+              },
+              "accountCount": {
+                "type": "integer"
+              },
+              "errorCount": {
+                "type": "integer"
+              },
+              "eventCount": {
+                "type": "integer"
+              },
+              "capabilities": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "keyInstructions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "purpose": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "accountsOverview": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "risks": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "integrationNotes": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "instructionFlows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "steps": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "description": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "crossProgramAccounts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "account": {
+                      "type": "string"
+                    },
+                    "program": {
+                      "type": "string"
+                    },
+                    "note": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "modelUsed": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generatedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        }
+      },
+      "ExternalApiEndpoint": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "method",
+          "url",
+          "purpose"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE"
+            ]
+          },
+          "url": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "required": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "example_request": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "response_notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "auth_notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        }
+      },
+      "IdlUpdate": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "program_id",
+          "detected_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "program_id": {
+            "type": "string"
+          },
+          "program_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "old_version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "new_version": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "old_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "new_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detected_at": {
+            "type": "string"
+          }
+        }
+      },
+      "SimulateRequest": {
+        "type": "object",
+        "required": [
+          "serializedTransaction"
+        ],
+        "properties": {
+          "serializedTransaction": {
+            "type": "string",
+            "description": "Wire bytes of a signed or unsigned transaction."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "base64",
+              "base58"
+            ],
+            "default": "base64"
+          },
+          "network": {
+            "type": "string",
+            "default": "mainnet-beta",
+            "description": "mainnet-beta, devnet, testnet, or an allowlisted https RPC URL."
+          },
+          "rpcUrl": {
+            "type": "string",
+            "description": "Allowlisted https RPC URL. Takes precedence over network."
+          },
+          "includeDiffs": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "SimulateResponse": {
+        "type": "object",
+        "required": [
+          "success",
+          "computeUnits",
+          "logs",
+          "err"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "computeUnits": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Sum of top-level 'consumed' log lines."
+          },
+          "logs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "err": {
+            "description": "RPC transaction error object, a message string when the RPC call failed, or null."
+          },
+          "balanceChanges": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BalanceChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with includeDiffs: true."
+          },
+          "balanceChangesUnavailableReason": {
+            "$ref": "#/components/schemas/BalanceChangesUnavailableReason"
+          }
+        }
+      },
+      "ExplainRequest": {
+        "type": "object",
+        "required": [
+          "serializedTransaction"
+        ],
+        "properties": {
+          "serializedTransaction": {
+            "type": "string",
+            "maxLength": 8192,
+            "description": "Wire transaction (max 4096 bytes, 64 instructions, 8 lookup tables) or a transaction object { feePayer, recentBlockhash?, instructions: [{ programId, keys, data }] } as JSON or base58/base64 of it."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "base64",
+              "base58"
+            ],
+            "default": "auto"
+          },
+          "network": {
+            "type": "string",
+            "default": "mainnet-beta"
+          },
+          "rpcUrl": {
+            "type": "string"
+          },
+          "includeSimulation": {
+            "type": "boolean",
+            "default": true
+          },
+          "includeDiffs": {
+            "type": "boolean",
+            "default": true,
+            "description": "Ignored when includeSimulation is false."
+          },
+          "vetPrograms": {
+            "type": "boolean",
+            "default": false,
+            "description": "Solana Explorer vetting of up to 5 non-built-in programs, 5 s deadline. Skipped for custom RPC URLs."
+          }
+        }
+      },
+      "ExplainResult": {
+        "type": "object",
+        "required": [
+          "version",
+          "encoding",
+          "feePayer",
+          "recentBlockhash",
+          "numSignatures",
+          "hasSignatures",
+          "requiredSigners",
+          "lookupTableAddresses",
+          "computeBudget",
+          "estimatedFeeLamports",
+          "instructions",
+          "innerInstructions",
+          "cpiPrograms",
+          "programs",
+          "simulation",
+          "balanceChanges",
+          "decodedError",
+          "decodedErrorContext",
+          "risk",
+          "warnings",
+          "signingWarning"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "enum": [
+              "legacy",
+              "v0",
+              "v1"
+            ]
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "base64",
+              "base58",
+              "json"
+            ]
+          },
+          "feePayer": {
+            "type": "string"
+          },
+          "recentBlockhash": {
+            "type": "string"
+          },
+          "numSignatures": {
+            "type": "integer"
+          },
+          "hasSignatures": {
+            "type": "boolean"
+          },
+          "requiredSigners": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Signers other than the fee payer."
+          },
+          "lookupTableAddresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "computeBudget": {
+            "type": "object",
+            "properties": {
+              "computeUnitLimit": {
+                "type": "integer"
+              },
+              "computeUnitPriceMicroLamports": {
+                "type": "string"
+              },
+              "priorityFeeLamports": {
+                "type": "string"
+              },
+              "loadedAccountsDataSizeLimit": {
+                "type": "integer"
+              },
+              "heapSize": {
+                "type": "integer"
+              }
+            }
+          },
+          "estimatedFeeLamports": {
+            "type": "string"
+          },
+          "instructions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExplainedInstruction"
+            }
+          },
+          "innerInstructions": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/ExplainedInstruction"
+            },
+            "maxItems": 256
+          },
+          "cpiPrograms": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "required": [
+                "instructionIndex",
+                "programId",
+                "depth"
+              ],
+              "properties": {
+                "instructionIndex": {
+                  "type": "integer"
+                },
+                "programId": {
+                  "type": "string"
+                },
+                "depth": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "programs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProgramProvenance"
+            }
+          },
+          "simulation": {
+            "type": "object",
+            "required": [
+              "ran",
+              "success",
+              "err",
+              "logs",
+              "unitsConsumed"
+            ],
+            "properties": {
+              "ran": {
+                "type": "boolean"
+              },
+              "success": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "err": {},
+              "logs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "unitsConsumed": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "unavailableReason": {
+                "$ref": "#/components/schemas/BalanceChangesUnavailableReason"
+              }
+            }
+          },
+          "balanceChanges": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/BalanceChanges"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "balanceChangesUnavailableReason": {
+            "$ref": "#/components/schemas/BalanceChangesUnavailableReason"
+          },
+          "decodedError": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecodedProgramError"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decodedErrorContext": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DecodedErrorContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "risk": {
+            "type": "object",
+            "required": [
+              "level",
+              "signals"
+            ],
+            "properties": {
+              "level": {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "unknown"
+                ]
+              },
+              "signals": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RiskSignal"
+                }
+              }
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffWarning"
+            }
+          },
+          "signingWarning": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ExplainedAccount": {
+        "type": "object",
+        "required": [
+          "pubkey",
+          "isSigner",
+          "isWritable"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "pubkey": {
+            "type": "string"
+          },
+          "isSigner": {
+            "type": "boolean"
+          },
+          "isWritable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ExplainedInstruction": {
+        "type": "object",
+        "required": [
+          "index",
+          "programId",
+          "programName",
+          "name",
+          "decoded",
+          "decoder",
+          "nameTrust",
+          "args",
+          "accounts",
+          "dataBase64"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "stackHeight": {
+            "type": "integer",
+            "description": "Inner instructions only; 2+ is CPI depth."
+          },
+          "programId": {
+            "type": "string"
+          },
+          "programName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decoded": {
+            "type": "boolean"
+          },
+          "decoder": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "builtin",
+              "anchor",
+              "codama",
+              "codama-v2",
+              null
+            ]
+          },
+          "nameTrust": {
+            "$ref": "#/components/schemas/NameTrustOrNull"
+          },
+          "args": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": true
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExplainedAccount"
+            }
+          },
+          "dataBase64": {
+            "type": "string",
+            "description": "Empty for inner instructions the RPC returned parsed."
+          },
+          "idlSource": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decodeError": {
+            "type": "string"
+          }
+        }
+      },
+      "NameTrustOrNull": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "builtin",
+          "verified",
+          "unverified",
+          null
+        ]
+      },
+      "ProgramProvenance": {
+        "type": "object",
+        "required": [
+          "programId",
+          "programName",
+          "source",
+          "nameTrust"
+        ],
+        "properties": {
+          "programId": {
+            "type": "string"
+          },
+          "programName": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "builtin",
+              "idl",
+              "unknown"
+            ]
+          },
+          "idlSource": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nameTrust": {
+            "$ref": "#/components/schemas/NameTrustOrNull"
+          },
+          "vetting": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "timeout",
+                  "error",
+                  "skipped"
+                ]
+              },
+              "summary": {
+                "type": "object",
+                "additionalProperties": true
+              },
+              "error": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "RiskSignal": {
+        "type": "object",
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "enum": [
+              "token_set_authority",
+              "token_approve",
+              "token_close_account",
+              "system_assign",
+              "nonce_authority_change",
+              "program_upgrade",
+              "program_setAuthority",
+              "program_setAuthorityChecked",
+              "program_close",
+              "owner_change",
+              "extra_signers",
+              "unknown_program",
+              "unknown_cpi_program",
+              "unverified_idl",
+              "high_value_outflow",
+              "simulation_failed",
+              "already_signed"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "instructionIndex": {
+            "type": "integer"
+          }
+        }
+      },
+      "DecodedProgramError": {
+        "type": "object",
+        "required": [
+          "code",
+          "name",
+          "msg"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "msg": {
+            "type": "string"
+          }
+        }
+      },
+      "DecodedErrorContext": {
+        "type": "object",
+        "required": [
+          "instructionIndex",
+          "programId",
+          "viaCpi",
+          "customCode"
+        ],
+        "properties": {
+          "instructionIndex": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "programId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "viaCpi": {
+            "type": "boolean"
+          },
+          "customCode": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "idlSource": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "anchor, pmp, manual, or logs (name read from the program's own AnchorError log line)."
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_instruction_error",
+              "failing_program_unknown",
+              "no_idl",
+              "no_match"
+            ]
+          }
+        }
+      },
+      "BalanceChangesUnavailableReason": {
+        "type": "string",
+        "enum": [
+          "rpc_cooling_down",
+          "rpc_rate_limited",
+          "rpc_budget",
+          "pre_state_failed",
+          "simulation_failed",
+          "simulation_error",
+          "no_accounts_returned",
+          "invalid_params",
+          "diff_rate_limited",
+          "diff_error",
+          "not_requested"
+        ],
+        "description": "not_requested is returned by /api/tx/explain only."
+      },
+      "SolChange": {
+        "type": "object",
+        "required": [
+          "address",
+          "preLamports",
+          "postLamports",
+          "deltaLamports",
+          "netDeltaLamports",
+          "netDeltaSol",
+          "isSigner",
+          "isFeePayer"
+        ],
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "preLamports": {
+            "type": "string"
+          },
+          "postLamports": {
+            "type": "string"
+          },
+          "deltaLamports": {
+            "type": "string",
+            "description": "post - pre, fee included for the fee payer."
+          },
+          "netDeltaLamports": {
+            "type": "string",
+            "description": "deltaLamports with the fee added back (fee payer only)."
+          },
+          "netDeltaSol": {
+            "type": "string"
+          },
+          "isSigner": {
+            "type": "boolean"
+          },
+          "isFeePayer": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TokenChange": {
+        "type": "object",
+        "required": [
+          "address",
+          "mint",
+          "owner",
+          "programId",
+          "preAmount",
+          "postAmount",
+          "rawDelta",
+          "uiDelta",
+          "decimals",
+          "ownerIsSigner",
+          "isNative",
+          "confidential"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "Token account."
+          },
+          "mint": {
+            "type": "string"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "programId": {
+            "type": "string"
+          },
+          "preAmount": {
+            "type": "string"
+          },
+          "postAmount": {
+            "type": "string"
+          },
+          "rawDelta": {
+            "type": "string"
+          },
+          "uiDelta": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "decimals": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "ownerIsSigner": {
+            "type": "boolean"
+          },
+          "isNative": {
+            "type": "boolean",
+            "description": "wSOL account."
+          },
+          "confidential": {
+            "type": "boolean",
+            "description": "Token-2022 confidential transfer extension present."
+          }
+        }
+      },
+      "TxErrorResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "INVALID_TRANSACTION",
+              "RPC_URL_NOT_ALLOWED",
+              "RPC_RATE_LIMITED"
+            ]
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        }
+      },
+      "TooManyRequests": {
+        "type": "object",
+        "required": [
+          "error",
+          "message",
+          "retryAfter"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "const": "Too Many Requests"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Optional session JWT. Only used to include the caller's own private projects."
+      }
+    },
+    "headers": {
+      "IdlCacheControl": {
+        "schema": {
+          "type": "string",
+          "example": "public, max-age=0, s-maxage=60"
+        },
+        "description": "Set on responses served through the response cache."
+      }
+    }
+  }
+}

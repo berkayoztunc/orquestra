@@ -44,6 +44,8 @@ export const MCP_TOOL = {
   propose_to_squads: 19,
   inspect_entity: 20,
   explain_transaction: 21,
+  ensure_token_accounts: 22,
+  read_docs: 23,
 } as const
 
 /** Convert current UTC date to YYYYMMDD integer (e.g. 20260427) */

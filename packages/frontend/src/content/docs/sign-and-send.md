@@ -1,275 +1,187 @@
-The Orquestra API builds and serializes Solana transactions for you, returning them as a `base58` string. Your client only needs to decode it, attach a fresh blockhash, sign, and broadcast. Below are copy-paste examples for every major ecosystem.
+Orquestra returns transactions unsigned. Your wallet or backend signer signs them and sends them to Solana. This page shows that last step in TypeScript, Python and Rust.
 
-## Flow
+## Which field to sign
 
-1. **Build via API** — POST your accounts and args to the Orquestra endpoint, it returns a base58-encoded, unsigned transaction.
-2. **Decode & sign** — decode the base58 string into raw bytes, attach a fresh blockhash, then sign with your keypair or wallet.
-3. **Send & confirm** — submit the serialized signed transaction to a Solana RPC node and wait for confirmation.
+The build response has two similar-looking fields. Only one is a transaction:
 
-## Build endpoint
-
-```text
-POST /api/{projectId}/instructions/{instructionName}/build
-```
-
-| Field | Description |
+| Field | What it is |
 | --- | --- |
-| `X-API-Key` | Your Orquestra API key (header) |
-| `accounts` | Map of account name → base58 pubkey |
-| `args` | Instruction arguments as JSON values |
+| `serializedTransaction` | **The unsigned transaction** in Solana wire format, encoded as `encoding` says. Sign this. |
+| `transaction` | A JSON summary of the instructions, for display and debugging. Not a transaction — do not sign or send it. |
 
-The response JSON includes a `transaction` field — a base58-encoded, unsigned Solana transaction message ready for signing.
+Ask for `"encoding": "base64"` when you build. It is what the Solana RPC and wallets expect, and it works for every size. See [Build Transactions](/docs/api/build#response).
 
-## Language examples
+## Steps
 
-**TypeScript / JavaScript** — `npm install @solana/web3.js @solana/wallet-adapter-react bs58`
+1. **Build** — `POST /api/{projectId}/instructions/{name}/build` with `feePayer` set to the signing wallet and `"simulate": true`. Stop if `simulationError` is not `null`.
+2. **Check** — show the user what it does. `POST /api/tx/explain` gives balance changes and risk signals; see [Simulate & Explain](/docs/api/simulate).
+3. **Sign** — decode `serializedTransaction` and sign it with every required signer.
+4. **Send** — submit it to an RPC and wait for confirmation.
+
+The transaction already carries a recent blockhash fetched by Orquestra (`recentBlockhash`, valid until `lastValidBlockHeight`). Sign and send within about a minute. If it expires (`BlockhashNotFound`), build it again — do not edit the blockhash of a transaction someone else has already reviewed.
+
+## Formats
+
+| `wireFormat.version` | Decode with |
+| --- | --- |
+| `legacy`, `v0` | `VersionedTransaction` in `@solana/web3.js` 1.x, `solders` or `solana-sdk`; or `@solana/kit` |
+| `v1` | `@solana/kit` 8+ only. Older libraries and many wallets cannot read v1 yet. |
+
+## TypeScript
+
+With a browser wallet (`@solana/web3.js` 1.x and wallet-adapter):
 
 ```typescript
-import { Connection, Transaction, clusterApiUrl } from "@solana/web3.js";
-import { useWallet } from "@solana/wallet-adapter-react";
-import bs58 from "bs58";
+import { Connection, VersionedTransaction } from "@solana/web3.js";
 
-async function signAndSendTransaction(base58Tx: string) {
-  const { publicKey, signTransaction } = useWallet();
-  if (!publicKey || !signTransaction) throw new Error("Wallet not connected");
+const API = "https://api.orquestra.dev";
 
-  // 1. Decode the base58 transaction from the Orquestra API
-  const txBytes = bs58.decode(base58Tx);
-  const transaction = Transaction.from(txBytes);
-
-  // 2. Set fee payer and fetch a fresh blockhash
-  const connection = new Connection(clusterApiUrl("mainnet-beta"), "confirmed");
-  const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash();
-
-  transaction.feePayer = publicKey;
-  transaction.recentBlockhash = blockhash;
-
-  // 3. Sign with the user's wallet
-  const signedTx = await signTransaction(transaction);
-
-  // 4. Send and confirm
-  const rawTx = signedTx.serialize();
-  const signature = await connection.sendRawTransaction(rawTx, {
-    skipPreflight: false,
-    preflightCommitment: "confirmed",
-  });
-
-  await connection.confirmTransaction({ signature, blockhash, lastValidBlockHeight }, "confirmed");
-  console.log("Transaction confirmed:", signature);
-  return signature;
-}
-
-// --- Example: call the Orquestra API then send ---------------------
-
-const API_BASE = "https://api.orquestra.dev";
-
-async function buildAndSend(
+export async function buildSignSend(
+  connection: Connection,
+  wallet: { publicKey: { toBase58(): string }; signTransaction<T extends VersionedTransaction>(tx: T): Promise<T> },
   projectId: string,
-  instructionName: string,
+  instruction: string,
   accounts: Record<string, string>,
   args: Record<string, unknown>,
-  apiKey: string
 ) {
-  const res = await fetch(
-    `${API_BASE}/api/${projectId}/instructions/${instructionName}/build`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-API-Key": apiKey },
-      body: JSON.stringify({ accounts, args, feePayer: "<YOUR_WALLET_PUBKEY>" }),
-    }
-  );
+  // 1. Build and simulate
+  const res = await fetch(`${API}/api/${projectId}/instructions/${instruction}/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      accounts,
+      args,
+      feePayer: wallet.publicKey.toBase58(),
+      simulate: true,
+      encoding: "base64",
+    }),
+  });
+  const built = await res.json();
+  if (!res.ok) throw new Error(built.error);
+  if (built.simulationError) throw new Error(`Simulation failed: ${JSON.stringify(built.simulationError)}`);
 
-  const { transaction } = await res.json();
-  return signAndSendTransaction(transaction);
+  // 2. Decode (legacy and v0) and sign
+  const tx = VersionedTransaction.deserialize(Buffer.from(built.serializedTransaction, "base64"));
+  const signed = await wallet.signTransaction(tx);
+
+  // 3. Send and confirm
+  const signature = await connection.sendRawTransaction(signed.serialize());
+  await connection.confirmTransaction(
+    { signature, blockhash: built.recentBlockhash, lastValidBlockHeight: built.lastValidBlockHeight },
+    "confirmed",
+  );
+  return signature;
 }
 ```
 
-**Python** — `pip install solana solders base58 requests`
+With a server key and `@solana/kit` (works for legacy, v0 and v1):
+
+```typescript
+import {
+  createSolanaRpc,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getTransactionDecoder,
+  signTransaction,
+} from "@solana/kit";
+
+const rpc = createSolanaRpc("https://api.mainnet-beta.solana.com");
+
+export async function signAndSend(serializedTransaction: string, keyPair: CryptoKeyPair) {
+  const bytes = getBase64Encoder().encode(serializedTransaction);
+  const tx = getTransactionDecoder().decode(bytes);
+  const signed = await signTransaction([keyPair], tx); // throws if a required signer is missing
+  return rpc
+    .sendTransaction(getBase64EncodedWireTransaction(signed), { encoding: "base64" })
+    .send();
+}
+```
+
+## Python
+
+`pip install solana solders requests`
 
 ```python
-import base58
+import base64
 import requests
 from solders.keypair import Keypair
-from solders.transaction import Transaction
+from solders.transaction import VersionedTransaction
 from solana.rpc.api import Client
 from solana.rpc.types import TxOpts
-from solana.rpc.commitment import Confirmed
 
-API_BASE = "https://api.orquestra.dev"
+API = "https://api.orquestra.dev"
 
 
-def build_transaction(project_id, instruction_name, accounts, args, fee_payer, api_key):
-    """Call the Orquestra API and return the base58-encoded transaction."""
-    url = f"{API_BASE}/api/{project_id}/instructions/{instruction_name}/build"
+def build(project_id: str, instruction: str, accounts: dict, args: dict, fee_payer: str) -> dict:
     resp = requests.post(
-        url,
-        headers={"Content-Type": "application/json", "X-API-Key": api_key},
-        json={"accounts": accounts, "args": args, "feePayer": fee_payer},
+        f"{API}/api/{project_id}/instructions/{instruction}/build",
+        json={"accounts": accounts, "args": args, "feePayer": fee_payer,
+              "simulate": True, "encoding": "base64"},
+        timeout=30,
     )
-    resp.raise_for_status()
-    return resp.json()["transaction"]
+    body = resp.json()
+    if resp.status_code != 200:
+        raise RuntimeError(body.get("error"))
+    if body.get("simulationError") is not None:
+        raise RuntimeError(f"Simulation failed: {body['simulationError']}")
+    return body
 
 
-def sign_and_send(base58_tx, signer):
-    """Decode a base58 transaction, sign it, and send it to Solana."""
-    client = Client("https://api.mainnet-beta.solana.com")
-
-    # 1. Decode the base58 transaction from the Orquestra API
-    tx_bytes = base58.b58decode(base58_tx)
-    transaction = Transaction.from_bytes(tx_bytes)
-
-    # 2. Fetch a fresh blockhash
-    blockhash_resp = client.get_latest_blockhash(Confirmed)
-    recent_blockhash = blockhash_resp.value.blockhash
-
-    # 3. Sign — solders handles setting the blockhash on sign
-    transaction.sign([signer], recent_blockhash)
-
-    # 4. Send and confirm
-    result = client.send_raw_transaction(
-        bytes(transaction),
-        opts=TxOpts(skip_preflight=False, preflight_commitment=Confirmed),
-    )
-    client.confirm_transaction(result.value, Confirmed)
-
-    print(f"Transaction confirmed: {result.value}")
-    return str(result.value)
-
-
-if __name__ == "__main__":
-    import json, os
-
-    keypair_path = os.path.expanduser("~/.config/solana/id.json")
-    with open(keypair_path) as f:
-        secret = json.load(f)
-    signer = Keypair.from_bytes(bytes(secret))
-
-    base58_tx = build_transaction(
-        project_id="<PROJECT_ID>",
-        instruction_name="initialize",
-        accounts={"authority": str(signer.pubkey()), "systemProgram": "11111111111111111111111111111111"},
-        args={"amount": 1000000},
-        fee_payer=str(signer.pubkey()),
-        api_key="<YOUR_API_KEY>",
-    )
-
-    signature = sign_and_send(base58_tx, signer)
-    print(f"Signature: {signature}")
+def sign_and_send(built: dict, signer: Keypair, rpc_url: str = "https://api.mainnet-beta.solana.com") -> str:
+    unsigned = VersionedTransaction.from_bytes(base64.b64decode(built["serializedTransaction"]))
+    signed = VersionedTransaction(unsigned.message, [signer])  # signs the message as built
+    client = Client(rpc_url)
+    sig = client.send_raw_transaction(bytes(signed), opts=TxOpts(preflight_commitment="confirmed")).value
+    client.confirm_transaction(sig, "confirmed")
+    return str(sig)
 ```
 
-**Rust** — `solana-client`, `solana-sdk`, `bs58`, `bincode`, `reqwest`, `tokio`
+## Rust
+
+`solana-client`, `solana-sdk`, `bincode`, `base64`, `reqwest` (with `json`), `serde_json`, `anyhow`, `tokio`
 
 ```rust
-use anyhow::Result;
-use reqwest::Client as HttpClient;
-use serde::{Deserialize, Serialize};
-use solana_client::{rpc_client::RpcClient, rpc_config::RpcSendTransactionConfig};
-use solana_sdk::{
-    commitment_config::CommitmentConfig,
-    signature::{Keypair, Signer},
-    transaction::Transaction,
-};
+use anyhow::{bail, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use solana_client::rpc_client::RpcClient;
+use solana_sdk::{signature::Keypair, signer::Signer, transaction::VersionedTransaction};
 
-const API_BASE: &str = "https://api.orquestra.dev";
+const API: &str = "https://api.orquestra.dev";
 
-#[derive(Deserialize)]
-struct BuildResponse {
-    transaction: String, // base58-encoded transaction
-}
-
-#[derive(Serialize)]
-struct BuildRequest<'a> {
-    accounts: serde_json::Value,
-    args: serde_json::Value,
-    #[serde(rename = "feePayer")]
-    fee_payer: &'a str,
-}
-
-/// Call the Orquestra API to build a transaction.
-async fn build_transaction(
-    http: &HttpClient,
-    project_id: &str,
-    instruction_name: &str,
-    accounts: serde_json::Value,
-    args: serde_json::Value,
-    fee_payer: &str,
-    api_key: &str,
-) -> Result<String> {
-    let url = format!("{API_BASE}/api/{project_id}/instructions/{instruction_name}/build");
-    let body = BuildRequest { accounts, args, fee_payer };
-
-    let resp = http
-        .post(&url)
-        .header("X-API-Key", api_key)
+async fn build(project_id: &str, ix: &str, accounts: serde_json::Value, args: serde_json::Value, fee_payer: &str) -> Result<serde_json::Value> {
+    let body = serde_json::json!({
+        "accounts": accounts, "args": args, "feePayer": fee_payer,
+        "simulate": true, "encoding": "base64"
+    });
+    let res: serde_json::Value = reqwest::Client::new()
+        .post(format!("{API}/api/{project_id}/instructions/{ix}/build"))
         .json(&body)
         .send()
         .await?
-        .error_for_status()?
-        .json::<BuildResponse>()
+        .json()
         .await?;
-
-    Ok(resp.transaction)
+    if let Some(err) = res.get("error") { bail!("build failed: {err}") }
+    if !res["simulationError"].is_null() { bail!("simulation failed: {}", res["simulationError"]) }
+    Ok(res)
 }
 
-/// Decode a base58 transaction, sign it, and send it to Solana.
-fn sign_and_send(base58_tx: &str, signer: &Keypair, rpc_url: &str) -> Result<String> {
-    let client = RpcClient::new_with_commitment(rpc_url.to_string(), CommitmentConfig::confirmed());
-
-    // 1. Decode the base58 transaction from the Orquestra API
-    let tx_bytes = bs58::decode(base58_tx).into_vec()?;
-    let mut transaction: Transaction = bincode::deserialize(&tx_bytes)?;
-
-    // 2. Fetch a fresh blockhash
-    let recent_blockhash = client.get_latest_blockhash()?;
-
-    // 3. Sign the transaction
-    transaction.sign(&[signer], recent_blockhash);
-
-    // 4. Send and confirm
-    let signature = client.send_and_confirm_transaction_with_spinner_and_config(
-        &transaction,
-        CommitmentConfig::confirmed(),
-        RpcSendTransactionConfig { skip_preflight: false, ..Default::default() },
-    )?;
-
-    println!("Transaction confirmed: {signature}");
-    Ok(signature.to_string())
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    let keypair_path = shellexpand::tilde("~/.config/solana/id.json").to_string();
-    let secret: Vec<u8> = serde_json::from_str(&std::fs::read_to_string(keypair_path)?)?;
-    let signer = Keypair::from_bytes(&secret)?;
-
-    let http = HttpClient::new();
-
-    let base58_tx = build_transaction(
-        &http,
-        "<PROJECT_ID>",
-        "initialize",
-        serde_json::json!({ "authority": signer.pubkey().to_string(), "systemProgram": "11111111111111111111111111111111" }),
-        serde_json::json!({ "amount": 1_000_000u64 }),
-        &signer.pubkey().to_string(),
-        "<YOUR_API_KEY>",
-    )
-    .await?;
-
-    let signature = sign_and_send(&base58_tx, &signer, "https://api.mainnet-beta.solana.com")?;
-    println!("Signature: {signature}");
-    Ok(())
+fn sign_and_send(built: &serde_json::Value, signer: &Keypair, rpc_url: &str) -> Result<String> {
+    let bytes = STANDARD.decode(built["serializedTransaction"].as_str().unwrap_or_default())?;
+    let unsigned: VersionedTransaction = bincode::deserialize(&bytes)?;
+    let signed = VersionedTransaction::try_new(unsigned.message, &[signer])?;
+    let sig = RpcClient::new(rpc_url.to_string()).send_and_confirm_transaction(&signed)?;
+    Ok(sig.to_string())
 }
 ```
 
-## Security reminders
+## More than one signer
 
-- Never hardcode private keys. Load them from environment variables or a secure keystore.
-- Always fetch a fresh blockhash before signing — stale blockhashes cause transaction failures.
-- Inspect the decoded transaction before signing to verify the program ID and accounts match what you expect.
-- Keep your `X-API-Key` secret — treat it like a password and rotate it regularly.
+If an instruction needs several signers (for example a new account keypair besides the fee payer), every one of them must sign the same bytes. Pass all keypairs to the signing call above, or partially sign in one place and add the remaining signatures elsewhere before sending. A transaction missing a signature is rejected by the RPC.
 
-## References
+For multisig wallets, do not sign directly: turn the instruction into a Squads proposal. See [Squads Proposals](/docs/squads).
 
-- [@solana/web3.js docs ↗](https://docs.solana.com/developing/clients/javascript-api)
-- [solana-sdk (Rust) docs ↗](https://sola.rs/solana_sdk)
-- [solders (Python) docs ↗](https://kevinheavey.github.io/solders/)
+## Before you sign
+
+- Check `provenance.origin`. `manual` means the IDL was uploaded by someone and is not verified on chain.
+- Read `riskLevel` / `riskReasons` from a simulated build, or run [explain](/docs/api/simulate) on transactions you did not build.
+- Never put private keys in code or in prompts. Load them from a keystore or environment, or use a signer service such as [`@orquestradev/signer-mcp`](/docs/packages).

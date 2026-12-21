@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { headingSlug } from '../content/docs/registry'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import CodeBlock from './CodeBlock'
@@ -15,11 +16,14 @@ const LANGUAGE_LABELS: Record<string, string> = {
 }
 
 function slugify(text: string): string {
-  return text.toLowerCase().trim().replace(/\s+/g, '-').replace(/[^\w-]/g, '')
+  return headingSlug(text)
 }
 
 function headingText(children: ReactNode): string {
-  return Array.isArray(children) ? children.map((c) => (typeof c === 'string' ? c : '')).join('') : String(children)
+  if (typeof children === 'string' || typeof children === 'number') return String(children)
+  if (Array.isArray(children)) return children.map(headingText).join('')
+  if (children && typeof children === 'object' && 'props' in children) return headingText((children as { props: { children?: ReactNode } }).props.children)
+  return ''
 }
 
 function CodeRenderer({ className, children }: { className?: string; children?: ReactNode }): JSX.Element {

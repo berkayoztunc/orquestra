@@ -3,9 +3,9 @@
  * Constructs Solana transactions from IDL instructions
  * Works in Cloudflare Workers environment (no Node.js dependencies)
  *
- * Wire format: responses use **legacy** Solana transactions (not v0 / versioned messages).
- * Deserialize with `@solana/web3.js` `Transaction.from(bytes)` after `bs58.decode(serializedTransaction)`.
- * `VersionedTransaction.deserialize` will not work on these bytes until a v0 builder exists.
+ * Wire format: responses use **legacy** Solana transactions unless the caller opts in via `txVersion`.
+ * Deserialize with `@solana/web3.js` `Transaction.from(bytes)` or `VersionedTransaction.deserialize(bytes)`
+ * after decoding `serializedTransaction`. The signature section holds one zeroed slot per required signer.
  */
 
 import { ATA_PROGRAM, createAtaInstruction, planAtaCreates, type AtaRef } from './ata'
@@ -15,8 +15,9 @@ import type { ResolvedCluster } from '../utils/solana-rpc'
 import { rpcFetch, RPC_TIMEOUTS, fetchAccountInfo } from '../utils/solana-rpc'
 import { isCodamaV2 } from './codama-v2/detect'
 import type { CodamaV2IDL } from './codama-v2/types'
-import { resolveInstructionV2, decodeReturnDataV2, findInstruction as findInstructionV2 } from './codama-v2/instructions'
-import { base64ToBytes } from './codama-v2/bytes'
+import { resolveInstructionV2, decodeReturnDataV2, findInstruction as findInstructionV2, MissingInputError, InvalidInputError } from './codama-v2/instructions'
+import { base64ToBytes, hexToBytes, isBase58Address } from './codama-v2/bytes'
+import { encodeInteger } from './codama-v2/codec'
 import { MemoCache } from '../utils/memo-cache'
 import { PublicKey, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction, type AddressLookupTableAccount } from '@solana/web3.js'
 // Flow Engine (Orquestra Flow Engine / OFE) instruction shape — authored by the flow-engine
@@ -37,7 +38,7 @@ import {
   V1_MAX_TX_BYTES,
 } from './tx-v1'
 import { createRpcConnection } from '../utils/rpc-connection'
-import { isRpcRateLimitedError } from '../utils/rpc-guard'
+import { isRpcRateLimitedError, RpcRateLimitedError, rpcCooldownRemainingSec } from '../utils/rpc-guard'
 import { decodeTransactionBytes, rpcLookupTableResolver } from './tx-decode'
 import { simulateWithDiffs, type BalanceChanges, type DiffResult } from './simulation-diff'
 import { decodeCodamaV1Error, extractInstructionErrorTarget } from './tx-error-decoder'
@@ -236,147 +237,247 @@ async function getInstructionDiscriminator(instruction: AnchorInstruction): Prom
   return new Uint8Array(hashBuffer).slice(0, 8)
 }
 
+// ─── Argument encoding (Anchor + Codama v1) ───────────────────────────────────
+//
+// Borsh layout. Every encoder throws a plain Error naming the value's path on bad input;
+// encodeArgs / encodeCodamaArgs turn that into an InvalidInputError (→ HTTP 400) naming the
+// argument. Nothing is silently zeroed, truncated or wrapped.
+
+const ANCHOR_INT_TYPES = new Set(['u8', 'u16', 'u32', 'u64', 'u128', 'i8', 'i16', 'i32', 'i64', 'i128'])
+
+/** Range-checked little-endian integer (rejects non-integers and out-of-range values). */
+function encodeInt(value: unknown, format: string, path: string, endian?: string): number[] {
+  return [...encodeInteger({ kind: 'numberTypeNode', format, endian } as any, value, path)]
+}
+
+function encodeFloatLE(value: unknown, format: 'f32' | 'f64', path: string, endian?: string): number[] {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN
+  if (Number.isNaN(n) && value !== 'NaN') throw new Error(`${path}: expected a number, got ${JSON.stringify(value)}`)
+  const buf = new ArrayBuffer(format === 'f32' ? 4 : 8)
+  const dv = new DataView(buf)
+  if (format === 'f32') dv.setFloat32(0, n, endian !== 'be')
+  else dv.setFloat64(0, n, endian !== 'be')
+  return [...new Uint8Array(buf)]
+}
+
+function encodeBool(value: unknown, path: string): number[] {
+  if (value === true || value === 'true' || value === 1) return [1]
+  if (value === false || value === 'false' || value === 0) return [0]
+  throw new Error(`${path}: expected a boolean, got ${JSON.stringify(value)}`)
+}
+
+function encodePubkey(value: unknown, path: string): number[] {
+  if (!isBase58Address(value)) throw new Error(`${path}: expected a base58 public key (32 bytes), got ${JSON.stringify(value)}`)
+  return [...base58Decode(value)]
+}
+
+function u32Prefix(len: number): number[] {
+  return [len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >>> 24) & 0xff]
+}
+
+function stringBytes(value: unknown, path: string): Uint8Array {
+  if (typeof value === 'string') return new TextEncoder().encode(value)
+  if (typeof value === 'number' || typeof value === 'bigint') return new TextEncoder().encode(String(value))
+  throw new Error(`${path}: expected a string, got ${JSON.stringify(value)}`)
+}
+
+/** Bytes input: number array (0..255), "0x…" hex string, base64 string, or Uint8Array. */
+function toByteArray(value: unknown, path: string): Uint8Array {
+  if (value instanceof Uint8Array) return value
+  if (Array.isArray(value)) {
+    if (!value.every((b) => typeof b === 'number' && Number.isInteger(b) && b >= 0 && b <= 255)) {
+      throw new Error(`${path}: byte arrays must contain integers 0..255`)
+    }
+    return Uint8Array.from(value as number[])
+  }
+  if (typeof value === 'string') {
+    if (/^0x/i.test(value)) {
+      try { return hexToBytes(value) } catch { throw new Error(`${path}: "${value}" is not valid hex`) }
+    }
+    if (/^[A-Za-z0-9+/]*={0,2}$/.test(value) && value.length % 4 === 0) return base64ToBytes(value)
+    throw new Error(`${path}: expected bytes as base64, "0x"-prefixed hex or a number array`)
+  }
+  throw new Error(`${path}: expected bytes as base64, "0x"-prefixed hex or a number array, got ${JSON.stringify(value)}`)
+}
+
+function normVariantName(s: string): string {
+  return s.toLowerCase().replace(/[_\-\s]/g, '')
+}
+
 /**
- * Encode arguments based on IDL types using Borsh-like serialization
- * This is a simplified serialization for common types
+ * Picks an enum variant from the caller's value. Accepted forms:
+ *  - "Buy"                         (variant name; any case, `_`/`-` ignored)
+ *  - { "Buy": {...} } / { "Buy": [...] } / { "buy": {} }   (one key = variant name, value = its fields)
+ *  - { "__kind": "Buy", ...fields }
+ *  - 2                              (variant index)
  */
+function pickEnumVariant<V extends { name: string }>(
+  value: unknown,
+  variants: V[],
+  path: string,
+): { index: number; variant: V; data: unknown } {
+  const names = variants.map((v) => v.name).join(', ')
+  const byName = (name: string): number => {
+    let i = variants.findIndex((v) => v.name === name)
+    if (i < 0) i = variants.findIndex((v) => normVariantName(v.name) === normVariantName(name))
+    if (i < 0) throw new Error(`${path}: unknown enum variant "${name}" (valid variants: ${names})`)
+    return i
+  }
+  if (typeof value === 'string') {
+    const index = byName(value)
+    return { index, variant: variants[index], data: undefined }
+  }
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 0 || value >= variants.length) {
+      throw new Error(`${path}: enum variant index ${value} is out of range (valid variants: ${names})`)
+    }
+    return { index: value, variant: variants[value], data: undefined }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>
+    if (typeof obj.__kind === 'string') {
+      const index = byName(obj.__kind)
+      const rest = { ...obj }
+      delete rest.__kind
+      return { index, variant: variants[index], data: rest }
+    }
+    const keys = Object.keys(obj)
+    if (keys.length === 1) {
+      const index = byName(keys[0])
+      return { index, variant: variants[index], data: obj[keys[0]] }
+    }
+  }
+  throw new Error(`${path}: expected an enum variant — a name like "${variants[0]?.name ?? 'Variant'}" or { "<Variant>": fields } (valid variants: ${names})`)
+}
+
+/** Tuple-variant fields: an array, or a bare value when the variant has exactly one field. */
+function tupleItems(data: unknown, count: number, path: string): unknown[] {
+  if (Array.isArray(data)) {
+    if (data.length !== count) throw new Error(`${path}: expected ${count} tuple item(s), got ${data.length}`)
+    return data
+  }
+  if (data && typeof data === 'object' && '0' in (data as object)) {
+    return Array.from({ length: count }, (_, i) => (data as any)[i])
+  }
+  if (count === 1 && data !== undefined) return [data]
+  throw new Error(`${path}: expected an array of ${count} tuple item(s)`)
+}
+
+function asObject(value: unknown, path: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${path}: expected an object`)
+  return value as Record<string, unknown>
+}
+
+function isNamedField(f: unknown): f is { name: string; type: any } {
+  return typeof f === 'object' && f !== null && 'name' in f && 'type' in f
+}
+
+/** Encode arguments based on IDL types using Borsh serialization. */
 function encodeArgs(args: Record<string, any>, argDefs: Array<{ name: string; type: any }>, types?: AnchorType[]): Uint8Array {
   const buffers: number[] = []
-
   for (const argDef of argDefs) {
-    const value = args[argDef.name]
-    const encoded = encodeValue(value, argDef.type, types)
-    buffers.push(...encoded)
+    try {
+      buffers.push(...encodeValue(args[argDef.name], argDef.type, types, argDef.name))
+    } catch (err) {
+      if (err instanceof MissingInputError) throw err
+      throw new InvalidInputError(`Invalid argument "${argDef.name}": ${(err as Error).message}`, 'argument', [argDef.name])
+    }
   }
-
   return new Uint8Array(buffers)
 }
 
-function encodeValue(value: any, type: any, types?: AnchorType[]): number[] {
+function encodeValue(value: any, type: any, types: AnchorType[] | undefined, path: string, depth = 0): number[] {
+  if (depth > 32) throw new Error(`${path}: type nesting too deep`)
+  const next = (v: any, t: any, p: string) => encodeValue(v, t, types, p, depth + 1)
+
   if (typeof type === 'string') {
+    if (ANCHOR_INT_TYPES.has(type)) return encodeInt(value, type, path)
     switch (type) {
-      case 'u8':
-        return [Number(value) & 0xff]
-      case 'u16': {
-        const v = Number(value)
-        return [v & 0xff, (v >> 8) & 0xff]
-      }
-      case 'u32': {
-        const v = Number(value)
-        return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]
-      }
-      case 'u64': case 'i64': {
-        const v = BigInt(value)
-        const bytes: number[] = []
-        for (let i = 0; i < 8; i++) {
-          bytes.push(Number((v >> BigInt(i * 8)) & BigInt(0xff)))
-        }
-        return bytes
-      }
-      case 'u128': case 'i128': {
-        const v = BigInt(value)
-        const bytes: number[] = []
-        for (let i = 0; i < 16; i++) {
-          bytes.push(Number((v >> BigInt(i * 8)) & BigInt(0xff)))
-        }
-        return bytes
-      }
-      case 'i8':
-        return [Number(value) & 0xff]
-      case 'i16': {
-        const v = Number(value)
-        return [v & 0xff, (v >> 8) & 0xff]
-      }
-      case 'i32': {
-        const v = Number(value)
-        return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff]
-      }
-      case 'f32': {
-        const buf = new ArrayBuffer(4)
-        new DataView(buf).setFloat32(0, Number(value), true)
-        return [...new Uint8Array(buf)]
-      }
-      case 'f64': {
-        const buf = new ArrayBuffer(8)
-        new DataView(buf).setFloat64(0, Number(value), true)
-        return [...new Uint8Array(buf)]
-      }
-      case 'bool':
-        return [value ? 1 : 0]
+      case 'f32': case 'f64': return encodeFloatLE(value, type, path)
+      case 'bool': return encodeBool(value, path)
       case 'string': {
-        const encoder = new TextEncoder()
-        const strBytes = encoder.encode(String(value))
-        // Length prefix (u32 LE) + data
-        const len = strBytes.length
-        return [
-          len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >> 24) & 0xff,
-          ...strBytes,
-        ]
+        const b = stringBytes(value, path)
+        return [...u32Prefix(b.length), ...b]
       }
-      case 'publicKey':
-      case 'pubkey': {
-        return [...base58Decode(String(value))]
-      }
+      case 'publicKey': case 'pubkey': return encodePubkey(value, path)
       case 'bytes': {
-        const bytes = Array.isArray(value) ? value : []
-        const len = bytes.length
-        return [
-          len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >> 24) & 0xff,
-          ...bytes,
-        ]
+        const b = toByteArray(value, path)
+        return [...u32Prefix(b.length), ...b]
       }
       default:
-        return []
+        throw new Error(`${path}: unsupported IDL type "${type}"`)
     }
   }
+  if (!type || typeof type !== 'object') throw new Error(`${path}: missing type`)
 
-  // Option type
-  if (type.option) {
-    if (value === null || value === undefined) {
-      return [0] // None
-    }
-    return [1, ...encodeValue(value, type.option, types)] // Some
+  if (type.option !== undefined) {
+    if (value === null || value === undefined) return [0]
+    return [1, ...next(value, type.option, path)]
   }
 
-  // Vec type
-  if (type.vec) {
-    const arr = Array.isArray(value) ? value : []
-    const len = arr.length
-    const result = [len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >> 24) & 0xff]
-    for (const item of arr) {
-      result.push(...encodeValue(item, type.vec, types))
-    }
-    return result
-  }
-
-  // Array type (fixed size)
-  if (type.array) {
-    const [innerType, size] = type.array
-    const arr = Array.isArray(value) ? value : []
-    const result: number[] = []
-    for (let i = 0; i < size; i++) {
-      result.push(...encodeValue(arr[i] || 0, innerType, types))
-    }
-    return result
-  }
-
-  // Defined type (struct) — look up in IDL types and encode each field in order
-  const definedName = getDefinedTypeName(type)
-  if (definedName && types) {
-    const typeDef = types.find((t) => t.name === definedName)
-    if (typeDef && typeDef.type?.kind === 'struct' && typeDef.type?.fields) {
-      const obj = (typeof value === 'object' && value !== null) ? value : {}
-      const result: number[] = []
-      for (let i = 0; i < typeDef.type.fields.length; i++) {
-        const field = normalizeField(typeDef.type.fields[i], i)
-        const fieldValue = obj[field.name]
-        result.push(...encodeValue(fieldValue, field.type, types))
+  if (type.vec !== undefined) {
+    if (!Array.isArray(value)) {
+      // Vec<u8> also takes the bytes forms (base64 / 0x-hex).
+      if (type.vec === 'u8' && typeof value === 'string') {
+        const b = toByteArray(value, path)
+        return [...u32Prefix(b.length), ...b]
       }
-      return result
+      throw new Error(`${path}: expected an array`)
     }
+    const out = u32Prefix(value.length)
+    value.forEach((item, i) => out.push(...next(item, type.vec, `${path}[${i}]`)))
+    return out
   }
 
-  return []
+  if (type.array !== undefined) {
+    const [innerType, size] = type.array
+    const arr: unknown[] = innerType === 'u8' && !Array.isArray(value) ? [...toByteArray(value, path)] : value
+    if (!Array.isArray(arr)) throw new Error(`${path}: expected an array of ${size} item(s)`)
+    if (typeof size === 'number' && arr.length !== size) throw new Error(`${path}: expected exactly ${size} item(s), got ${arr.length}`)
+    const out: number[] = []
+    arr.forEach((item, i) => out.push(...next(item, innerType, `${path}[${i}]`)))
+    return out
+  }
+
+  const definedName = getDefinedTypeName(type)
+  if (definedName) {
+    const typeDef = types?.find((t) => t.name === definedName)
+    if (!typeDef?.type) throw new Error(`${path}: type "${definedName}" is not defined in the IDL`)
+    const def = typeDef.type as any
+    if (def.kind === 'struct') {
+      const fields: any[] = def.fields ?? []
+      const named = fields.every(isNamedField)
+      const items = named ? null : Array.isArray(value) ? value : null
+      const obj = items ? null : asObject(value, path)
+      const out: number[] = []
+      fields.forEach((f, i) => {
+        const field = normalizeField(f, i)
+        const v = items ? items[i] : named ? obj![field.name] : (obj![field.name] ?? obj![String(i)])
+        out.push(...next(v, field.type, `${path}.${field.name}`))
+      })
+      return out
+    }
+    if (def.kind === 'enum') {
+      const variants: Array<{ name: string; fields?: any[] }> = def.variants ?? []
+      const { index, variant, data } = pickEnumVariant(value, variants, path)
+      const out = [index]
+      const fields = variant.fields ?? []
+      if (fields.length === 0) return out
+      const vPath = `${path}.${variant.name}`
+      if (fields.every(isNamedField)) {
+        const obj = asObject(data, vPath)
+        for (const f of fields) out.push(...next(obj[f.name], f.type, `${vPath}.${f.name}`))
+      } else {
+        const items = tupleItems(data, fields.length, vPath)
+        fields.forEach((f, i) => out.push(...next(items[i], isNamedField(f) ? f.type : f, `${vPath}[${i}]`)))
+      }
+      return out
+    }
+    if (def.kind === 'type' && def.alias !== undefined) return next(value, def.alias, path)
+    throw new Error(`${path}: unsupported kind "${def.kind}" for type "${definedName}"`)
+  }
+
+  throw new Error(`${path}: unsupported IDL type ${JSON.stringify(type)}`)
 }
 
 function listInstructionNames(idl: AnchorIDL): string {
@@ -385,90 +486,98 @@ function listInstructionNames(idl: AnchorIDL): string {
 
 // ─── Codama encoding helpers ──────────────────────────────────────────────────
 
-function encodeCodamaValue(value: any, type: CodamaTypeNode, idl?: CodamaIDL): number[] {
-  switch (type.kind) {
+/** Raw (unprefixed) bytes of a string/bytes node, for sizePrefixTypeNode / fixedSizeTypeNode. */
+function codamaRawBytes(value: unknown, inner: any, idl: CodamaIDL | undefined, path: string, depth: number): Uint8Array {
+  if (inner?.kind === 'stringTypeNode') return stringBytes(value, path)
+  if (inner?.kind === 'bytesTypeNode') return toByteArray(value, path)
+  return new Uint8Array(encodeCodamaValue(value, inner, idl, path, depth + 1))
+}
+
+function encodeCodamaValue(value: any, type: CodamaTypeNode, idl: CodamaIDL | undefined, path: string, depth = 0): number[] {
+  if (depth > 32) throw new Error(`${path}: type nesting too deep`)
+  const t = type as any
+  const next = (v: any, ty: any, p: string) => encodeCodamaValue(v, ty, idl, p, depth + 1)
+  switch (t?.kind) {
     case 'numberTypeNode': {
-      switch (type.format) {
-        case 'u8': case 'i8': return [Number(value) & 0xff]
-        case 'u16': case 'i16': { const v = Number(value); return [v & 0xff, (v >> 8) & 0xff] }
-        case 'u32': case 'i32': { const v = Number(value); return [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff, (v >> 24) & 0xff] }
-        case 'u64': case 'i64': {
-          const v = BigInt(value)
-          const bytes: number[] = []
-          for (let i = 0; i < 8; i++) bytes.push(Number((v >> BigInt(i * 8)) & BigInt(0xff)))
-          return bytes
-        }
-        case 'u128': case 'i128': {
-          const v = BigInt(value)
-          const bytes: number[] = []
-          for (let i = 0; i < 16; i++) bytes.push(Number((v >> BigInt(i * 8)) & BigInt(0xff)))
-          return bytes
-        }
-        case 'f32': { const buf = new ArrayBuffer(4); new DataView(buf).setFloat32(0, Number(value), true); return [...new Uint8Array(buf)] }
-        case 'f64': { const buf = new ArrayBuffer(8); new DataView(buf).setFloat64(0, Number(value), true); return [...new Uint8Array(buf)] }
-        default: return []
-      }
+      if (t.format === 'f32' || t.format === 'f64') return encodeFloatLE(value, t.format, path, t.endian)
+      if (ANCHOR_INT_TYPES.has(t.format) || t.format === 'shortU16') return encodeInt(value, t.format, path, t.endian)
+      throw new Error(`${path}: unsupported number format "${t.format}"`)
     }
-    case 'booleanTypeNode': return [value ? 1 : 0]
-    case 'publicKeyTypeNode': return [...base58Decode(String(value))]
+    case 'amountTypeNode':
+    case 'solAmountTypeNode':
+    case 'dateTimeTypeNode':
+      return next(value, t.number, path)
+    case 'booleanTypeNode': return t.size ? next(encodeBool(value, path)[0], t.size, path) : encodeBool(value, path)
+    case 'publicKeyTypeNode': return encodePubkey(value, path)
     case 'stringTypeNode': {
-      const enc = new TextEncoder()
-      const strBytes = enc.encode(String(value))
-      const len = strBytes.length
-      return [len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >> 24) & 0xff, ...strBytes]
+      const b = stringBytes(value, path)
+      return [...u32Prefix(b.length), ...b]
     }
     case 'bytesTypeNode': {
-      const bytes = Array.isArray(value) ? value : []
-      const len = bytes.length
-      return [len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >> 24) & 0xff, ...bytes]
+      const b = toByteArray(value, path)
+      return [...u32Prefix(b.length), ...b]
+    }
+    case 'sizePrefixTypeNode': {
+      const raw = codamaRawBytes(value, t.type, idl, path, depth)
+      return [...next(raw.length, t.prefix, `${path} (length prefix)`), ...raw]
     }
     case 'fixedSizeTypeNode': {
-      const size = type.size
-      const inner = type.type
-      if (inner.kind === 'stringTypeNode') {
-        const enc = new TextEncoder()
-        const strBytes = enc.encode(String(value ?? ''))
-        const out = new Uint8Array(size)
-        out.set(strBytes.slice(0, size))
-        return [...out]
-      }
-      // Generic: encode inner value, zero-pad or truncate to fixed size
-      const innerBytes = new Uint8Array(encodeCodamaValue(value, inner))
-      const out = new Uint8Array(size)
-      out.set(innerBytes.slice(0, size))
+      const raw = codamaRawBytes(value ?? (t.type?.kind === 'stringTypeNode' ? '' : value), t.type, idl, path, depth)
+      if (raw.length > t.size) throw new Error(`${path}: value is ${raw.length} bytes, larger than its fixed size of ${t.size}`)
+      const out = new Uint8Array(t.size)
+      out.set(raw)
       return [...out]
     }
     case 'optionTypeNode':
     case 'zeroableOptionTypeNode': {
       if (value === null || value === undefined) return [0]
-      return [1, ...encodeCodamaValue(value, type.item, idl)]
+      return [1, ...next(value, t.item, path)]
     }
     case 'arrayTypeNode': {
-      const arr = Array.isArray(value) ? value : []
-      if (type.count.kind === 'fixedCountNode') {
-        const result: number[] = []
-        for (let i = 0; i < type.count.value; i++) result.push(...encodeCodamaValue(arr[i] ?? 0, type.item, idl))
-        return result
+      if (!Array.isArray(value)) throw new Error(`${path}: expected an array`)
+      const out: number[] = []
+      if (t.count?.kind === 'fixedCountNode') {
+        if (value.length !== t.count.value) throw new Error(`${path}: expected exactly ${t.count.value} item(s), got ${value.length}`)
+      } else if (t.count?.kind === 'prefixedCountNode') {
+        out.push(...next(value.length, t.count.prefix, `${path} (length prefix)`))
+      } else if (t.count?.kind !== 'remainderCountNode') {
+        out.push(...u32Prefix(value.length))
       }
-      // prefixed / remainder → length-prefixed vec
-      const len = arr.length
-      const result = [len & 0xff, (len >> 8) & 0xff, (len >> 16) & 0xff, (len >> 24) & 0xff]
-      for (const item of arr) result.push(...encodeCodamaValue(item, type.item, idl))
-      return result
+      value.forEach((item, i) => out.push(...next(item, t.item, `${path}[${i}]`)))
+      return out
     }
     case 'tupleTypeNode': {
-      const arr = Array.isArray(value) ? value : []
-      const result: number[] = []
-      type.items.forEach((t: CodamaTypeNode, i: number) => result.push(...encodeCodamaValue(arr[i], t, idl)))
-      return result
+      const items = tupleItems(value, t.items.length, path)
+      const out: number[] = []
+      t.items.forEach((ty: CodamaTypeNode, i: number) => out.push(...next(items[i], ty, `${path}[${i}]`)))
+      return out
     }
     case 'structTypeNode': {
-      const obj = (typeof value === 'object' && value !== null) ? value : {}
-      const result: number[] = []
-      for (const field of type.fields) result.push(...encodeCodamaValue(obj[field.name], field.type, idl))
-      return result
+      const obj = asObject(value, path)
+      const out: number[] = []
+      for (const field of t.fields) out.push(...next(obj[field.name], field.type, `${path}.${field.name}`))
+      return out
     }
-    default: return []
+    case 'enumTypeNode': {
+      const variants: any[] = t.variants ?? []
+      const { index, variant, data } = pickEnumVariant(value, variants, path)
+      const disc = typeof variant.discriminator === 'number' ? variant.discriminator : index
+      const out = t.size ? next(disc, t.size, `${path} (variant)`) : encodeInt(disc, 'u8', path)
+      const vPath = `${path}.${variant.name}`
+      if (variant.kind === 'enumStructVariantTypeNode' && variant.struct) {
+        out.push(...next(data, variant.struct, vPath))
+      } else if (variant.kind === 'enumTupleVariantTypeNode' && variant.tuple) {
+        out.push(...next(data, variant.tuple, vPath))
+      }
+      return out
+    }
+    case 'definedTypeLinkNode': {
+      const def = (idl?.program?.definedTypes ?? []).find((d) => d.name === t.name)
+      if (!def) throw new Error(`${path}: type "${t.name}" is not defined in the IDL`)
+      return next(value, def.type, path)
+    }
+    default:
+      throw new Error(`${path}: unsupported Codama type node "${t?.kind}"`)
   }
 }
 
@@ -479,9 +588,46 @@ function encodeCodamaArgs(
 ): Uint8Array {
   const buffers: number[] = []
   for (const argDef of argDefs) {
-    buffers.push(...encodeCodamaValue(args[argDef.name], argDef.type, idl))
+    try {
+      buffers.push(...encodeCodamaValue(args[argDef.name], argDef.type, idl, argDef.name))
+    } catch (err) {
+      throw new InvalidInputError(`Invalid argument "${argDef.name}": ${(err as Error).message}`, 'argument', [argDef.name])
+    }
   }
   return new Uint8Array(buffers)
+}
+
+/** Appends `remainingAccounts` after the instruction's own accounts (flags default to false). */
+function appendRemainingAccounts(accountInfos: AccountInfo[], remaining: RemainingAccount[] | undefined): void {
+  if (remaining === undefined || remaining === null) return
+  if (!Array.isArray(remaining)) throw new InvalidInputError('remainingAccounts must be a list of { pubkey, isSigner?, isWritable? }', 'account', ['remainingAccounts'])
+  remaining.forEach((acc, i) => {
+    const pubkey = typeof acc === 'string' ? acc : acc?.pubkey
+    if (!isBase58Address(pubkey)) {
+      throw new InvalidInputError(`remainingAccounts[${i}]: ${JSON.stringify(pubkey)} is not a base58 public key`, 'account', [`remainingAccounts[${i}]`])
+    }
+    accountInfos.push({
+      name: `remaining[${accountInfos.length}]`,
+      pubkey,
+      isSigner: (typeof acc === 'object' && acc.isSigner) === true,
+      isWritable: (typeof acc === 'object' && acc.isWritable) === true,
+    })
+  })
+}
+
+/** Fee payer + every account / remaining-account pubkey must be a 32-byte base58 key (→ 400, not 500). */
+function assertBuildPubkeys(feePayer: string, accountInfos: AccountInfo[]): void {
+  if (!isBase58Address(feePayer)) {
+    throw new InvalidInputError(`Invalid feePayer: ${JSON.stringify(feePayer)} is not a base58 public key`, 'account', ['feePayer'])
+  }
+  const bad = accountInfos.filter((a) => a.pubkey && !isBase58Address(a.pubkey))
+  if (bad.length) {
+    throw new InvalidInputError(
+      `Invalid public key for account(s): ${bad.map((a) => `${a.name}=${JSON.stringify(a.pubkey)}`).join(', ')}`,
+      'account',
+      bad.map((a) => a.name),
+    )
+  }
 }
 
 // ─── Risk + Anchor error helpers ──────────────────────────────────────────────
@@ -670,10 +816,13 @@ async function buildCodamaTx(
   const userArgs = getCodamaUserArgs(instruction)
   const missingArgs = userArgs.filter((a) => request.args[a.name] === undefined)
   if (missingArgs.length > 0) {
-    throw new Error(`Missing required arguments: ${missingArgs.map((a) => a.name).join(', ')}`)
+    const names = missingArgs.map((a) => a.name)
+    throw new MissingInputError(`Missing required arguments: ${names.join(', ')}`, 'argument', names)
   }
 
-  // Accounts — auto-fill from Codama defaultValue where not provided
+  // Accounts — auto-fill from Codama defaultValue where not provided. An omitted optional
+  // account becomes the program id (Codama's default `optionalAccountStrategy: "programId"`).
+  const optionalAsProgramId = (instruction as any).optionalAccountStrategy !== 'omitted'
   const accountInfos: AccountInfo[] = []
   const missingRequired: string[] = []
   for (const acc of instruction.accounts) {
@@ -691,20 +840,17 @@ async function buildCodamaTx(
         isSigner: acc.isSigner === true || acc.isSigner === 'either',
         isWritable: acc.isWritable,
       })
+    } else if (acc.isOptional && optionalAsProgramId) {
+      accountInfos.push({ name: acc.name, pubkey: programId, isSigner: false, isWritable: false })
     }
   }
   if (missingRequired.length > 0) {
-    throw new Error(`Missing required accounts: ${missingRequired.join(', ')}`)
+    throw new MissingInputError(`Missing required accounts: ${missingRequired.join(', ')}`, 'account', missingRequired)
   }
 
-  for (const acc of request.remainingAccounts ?? []) {
-    accountInfos.push({
-      name: `remaining[${accountInfos.length}]`,
-      pubkey: acc.pubkey,
-      isSigner: acc.isSigner ?? false,
-      isWritable: acc.isWritable ?? false,
-    })
-  }
+  appendRemainingAccounts(accountInfos, request.remainingAccounts)
+
+  assertBuildPubkeys(request.feePayer, accountInfos)
 
   // Encode args
   const encodedArgs = encodeCodamaArgs(request.args, userArgs, idl)
@@ -825,6 +971,7 @@ async function buildCodamaV2Tx(
 
   const accountInfos: AccountInfo[] = resolved.accounts.map((a) => ({ ...a }))
   const instructionData = resolved.data
+  assertBuildPubkeys(request.feePayer, accountInfos)
 
   let blockhash = request.recentBlockhash
   let lastValidBlockHeight: number | undefined
@@ -970,9 +1117,10 @@ async function assembleBuildWire(a: {
     const encoding = request.encoding === 'base64' ? 'base64' : 'base58'
     const tx = new Transaction({ feePayer: new PublicKey(request.feePayer), recentBlockhash: blockhash })
     tx.add(...pre, mainIx())
+    // serialize() fills one empty signature slot per required signer (numRequiredSignatures).
     const wireBytes = new Uint8Array(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
     if (wireBytes.length > LEGACY_MAX_TX_BYTES) {
-      throw new Error(`With the create-ATA instructions this transaction is ${wireBytes.length} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte limit — create the token accounts first (ensure_token_accounts) and rebuild with ensureAtas: false, or use txVersion "v1"`)
+      throw new TxOptionError(`With the create-ATA instructions this transaction is ${wireBytes.length} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte limit — create the token accounts first (ensure_token_accounts) and rebuild with ensureAtas: false, or use txVersion "v1"`)
     }
     return {
       txBase58: encoding === 'base64' ? uint8ArrayToBase64(txRawBytes) : base58Encode(txRawBytes),
@@ -991,11 +1139,16 @@ async function assembleBuildWire(a: {
 
     // Build real Solana wire-format transaction (compatible with Transaction.from())
     const msgBytes = buildSolanaMessage(request.feePayer, accountInfos, programId, instructionData, blockhash)
-    const sigCountBytes = encodeCompactU16(1)
-    const wireBytes = new Uint8Array(sigCountBytes.length + 64 + msgBytes.length)
+    // One zeroed 64-byte slot per required signer — the header's numRequiredSignatures (byte 0).
+    const numRequiredSignatures = msgBytes[0]
+    const sigCountBytes = encodeCompactU16(numRequiredSignatures)
+    const sigSectionLength = sigCountBytes.length + 64 * numRequiredSignatures
+    const wireBytes = new Uint8Array(sigSectionLength + msgBytes.length)
     wireBytes.set(sigCountBytes, 0)
-    // bytes [sigCountBytes.length .. sigCountBytes.length+63] stay zero (empty signature slot)
-    wireBytes.set(msgBytes, sigCountBytes.length + 64)
+    wireBytes.set(msgBytes, sigSectionLength)
+    if (wireBytes.length > LEGACY_MAX_TX_BYTES) {
+      throw new TxOptionError(`This transaction is ${wireBytes.length} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte packet limit — use txVersion "v1" (4096 bytes) or pass fewer accounts`)
+    }
 
     return {
       txBase58: encoding === 'base64' ? uint8ArrayToBase64(txRawBytes) : base58Encode(txRawBytes),
@@ -1003,7 +1156,7 @@ async function assembleBuildWire(a: {
       encoding,
       wireBytes,
       wireFormat: 'legacy',
-      estimatedFee: 5000, // base fee in lamports
+      estimatedFee: 5000 * numRequiredSignatures, // base fee: 5000 lamports per signature
       notes: ataNotes,
       ataCreates: [],
     }
@@ -1020,8 +1173,9 @@ async function assembleBuildWire(a: {
       instructions: [...pre, mainIx()],
     }).compileToV0Message([])
     wireBytes = new VersionedTransaction(message).serialize()
+    estimatedFee = 5000 * message.header.numRequiredSignatures
     if (wireBytes.length > LEGACY_MAX_TX_BYTES) {
-      throw new Error(`This v0 transaction is ${wireBytes.length} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte packet limit — use txVersion "v1" (4096 bytes)`)
+      throw new TxOptionError(`This v0 transaction is ${wireBytes.length} bytes, over the ${LEGACY_MAX_TX_BYTES}-byte packet limit — use txVersion "v1" (4096 bytes)`)
     }
   } else {
     const generic: GenericInstruction = { programId, keys, data: instructionData }
@@ -1152,7 +1306,7 @@ async function buildTransactionWith(
     }
   }
   if (missingAccounts.length > 0) {
-    throw new Error(`Missing required accounts: ${missingAccounts.join(', ')}`)
+    throw new MissingInputError(`Missing required accounts: ${missingAccounts.join(', ')}`, 'account', missingAccounts)
   }
 
   // Validate required args
@@ -1163,7 +1317,7 @@ async function buildTransactionWith(
     }
   }
   if (missingArgs.length > 0) {
-    throw new Error(`Missing required arguments: ${missingArgs.join(', ')}`)
+    throw new MissingInputError(`Missing required arguments: ${missingArgs.join(', ')}`, 'argument', missingArgs)
   }
 
   // Get instruction discriminator
@@ -1177,25 +1331,22 @@ async function buildTransactionWith(
   instructionData.set(discriminator, 0)
   instructionData.set(encodedArgs, discriminator.length)
 
-  // Build account list
+  // Build account list. An omitted optional account is passed as the program id, read-only and
+  // not a signer — Anchor's convention for "None" (dropping it would shift every later account).
   const accountInfos: AccountInfo[] = instruction.accounts.map((acc: AnchorAccountMeta) => {
     const norm = normalizeAccountMeta(acc)
+    const given = request.accounts[norm.name]
+    if (!given && norm.isOptional) return { name: norm.name, pubkey: programId, isSigner: false, isWritable: false }
     return {
       name: norm.name,
-      pubkey: request.accounts[norm.name] || '',
+      pubkey: given || '',
       isSigner: norm.isSigner,
       isWritable: norm.isMut,
     }
   })
 
-  for (const acc of request.remainingAccounts ?? []) {
-    accountInfos.push({
-      name: `remaining[${accountInfos.length}]`,
-      pubkey: acc.pubkey,
-      isSigner: acc.isSigner ?? false,
-      isWritable: acc.isWritable ?? false,
-    })
-  }
+  appendRemainingAccounts(accountInfos, request.remainingAccounts)
+  assertBuildPubkeys(request.feePayer, accountInfos)
 
   // Fetch recent blockhash if not provided (must use same RPC as cluster intent — see resolveSolanaRpcUrl at call sites)
   let blockhash = request.recentBlockhash
@@ -1324,27 +1475,120 @@ export async function simulateInstruction(
  *
  * `sigVerify` is always false so no wallet or signature is required.
  */
+/** The caller's serialized transaction could not be decoded (→ 400 INVALID_TRANSACTION). */
+export class InvalidTransactionError extends Error {
+  readonly code = 'INVALID_TRANSACTION'
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidTransactionError'
+  }
+}
+
+/** The RPC failed to simulate at all — as opposed to the transaction failing (→ 502 RPC_ERROR). */
+export class SimulationRpcError extends Error {
+  readonly code = 'RPC_ERROR'
+  constructor(message: string) {
+    super(message)
+    this.name = 'SimulationRpcError'
+  }
+}
+
+export interface RawSimulateOptions extends DiffOptions {
+  /**
+   * REST / MCP simulate: replace the blockhash at simulation time (default true there), throw
+   * InvalidTransactionError for undecodable input and SimulationRpcError / RpcRateLimitedError when
+   * the RPC fails, instead of folding those into `err`. Flows keep the lenient behaviour.
+   */
+  strict?: boolean
+  /** Only with strict. Default true: a stale blockhash should not fail a "what would happen" check. */
+  replaceRecentBlockhash?: boolean
+}
+
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/
+const MIN_TX_BYTES = 1 + 64 + 3 + 1 + 32 + 32 + 1 // 1 signature, header, 1 key, blockhash, 0 instructions
+
+function decodeWire(serializedTx: string, encoding: 'base64' | 'base58'): Uint8Array {
+  const text = serializedTx.trim()
+  let wireBytes: Uint8Array
+  try {
+    if (encoding === 'base64') {
+      if (!BASE64_RE.test(text) || text.length % 4 !== 0) throw new Error('not base64')
+      const binary = atob(text)
+      wireBytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) wireBytes[i] = binary.charCodeAt(i)
+    } else {
+      wireBytes = base58Decode(text)
+    }
+  } catch {
+    throw new InvalidTransactionError(`serializedTransaction is not valid ${encoding}. Pass encoding "${encoding === 'base64' ? 'base58' : 'base64'}" if it is the other one.`)
+  }
+  if (wireBytes.length < MIN_TX_BYTES || wireBytes.length > 4096) {
+    throw new InvalidTransactionError(`serializedTransaction decodes to ${wireBytes.length} bytes, which is not a Solana transaction.`)
+  }
+  return wireBytes
+}
+
+function rawResult(sim: { err: unknown | null; logs: string[]; unitsConsumed?: number | null }): RawSimulationResult {
+  return {
+    success: sim.err === null,
+    // unitsConsumed covers built-in programs too (they log no "consumed" line).
+    computeUnits: sim.unitsConsumed ?? extractComputeUnits(sim.logs),
+    logs: sim.logs,
+    err: sim.err,
+  }
+}
+
 export async function simulateRawTransaction(
   serializedTx: string,
   encoding: 'base64' | 'base58',
   rpcUrl: string,
-  options?: DiffOptions,
+  options?: RawSimulateOptions,
 ): Promise<RawSimulationResult> {
-  if (options?.includeDiffs) return simulateRawTransactionWithDiffs(serializedTx, encoding, rpcUrl)
-  let wireBytes: Uint8Array
-  if (encoding === 'base64') {
-    const binary = atob(serializedTx)
-    wireBytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) wireBytes[i] = binary.charCodeAt(i)
-  } else {
-    wireBytes = base58Decode(serializedTx)
+  if (!options?.strict) {
+    // Lenient path (flows): unchanged behaviour.
+    let wireBytes: Uint8Array
+    try {
+      wireBytes = decodeWire(serializedTx, encoding)
+    } catch (err) {
+      return { success: false, computeUnits: null, logs: [], err: (err as Error).message }
+    }
+    if (options?.includeDiffs) return simulateRawTransactionWithDiffs(wireBytes, rpcUrl)
+    return rawResult(await simulateTransactionRpc(rpcUrl, wireBytes))
   }
-  const { err, logs } = await simulateTransactionRpc(rpcUrl, wireBytes)
+
+  const wireBytes = decodeWire(serializedTx, encoding)
+  const replaceRecentBlockhash = options.replaceRecentBlockhash !== false
+  if (!options.includeDiffs) {
+    return rawResult(await simulateTransactionRpc(rpcUrl, wireBytes, { replaceRecentBlockhash, throwOnRpcError: true }))
+  }
+
+  // Diffs: every RPC call — lookup tables included — comes out of the same budget.
+  const budget = { remaining: DIFF_RPC_BUDGET }
+  const resolveTables = rpcLookupTableResolver(rpcUrl)
+  let tx
+  try {
+    tx = await decodeTransactionBytes(wireBytes, 'base64', {
+      resolveLookupTables: async (addresses) => {
+        if (addresses.length > 0 && budget.remaining-- <= 0) throw new Error('RPC call budget exhausted')
+        return resolveTables(addresses)
+      },
+    })
+  } catch (err) {
+    if (isRpcRateLimitedError(err)) throw err
+    // Undecodable here but plain bytes simulate anyway: simulate without a diff.
+    const sim = rawResult(await simulateTransactionRpc(rpcUrl, wireBytes, { replaceRecentBlockhash, throwOnRpcError: true }))
+    return { ...sim, balanceChanges: null, balanceChangesUnavailableReason: 'diff_error' }
+  }
+  const r = await simulateWithDiffs(tx, rpcUrl, { budget, replaceRecentBlockhash })
+  if (!r.simulated) {
+    const reason = r.balanceChangesUnavailableReason
+    if (reason === 'rpc_rate_limited' || reason === 'rpc_cooling_down') throw new RpcRateLimitedError(rpcCooldownRemainingSec(rpcUrl) || 5)
+    throw new SimulationRpcError(String(r.simulation.err ?? 'simulateTransaction failed'))
+  }
   return {
-    success: err === null,
-    computeUnits: extractComputeUnits(logs),
-    logs,
-    err,
+    ...rawResult(r.simulation),
+    balanceChanges: r.balanceChanges,
+    ...(r.balanceChangesUnavailableReason ? { balanceChangesUnavailableReason: r.balanceChangesUnavailableReason } : {}),
   }
 }
 
@@ -1358,24 +1602,13 @@ export interface RawSimulationResult {
   balanceChangesUnavailableReason?: string
 }
 
-/** Opt-in path of simulateRawTransaction: same result fields plus balance diffs. */
-async function simulateRawTransactionWithDiffs(serializedTx: string, encoding: 'base64' | 'base58', rpcUrl: string): Promise<RawSimulationResult> {
-  let wireBytes: Uint8Array
-  if (encoding === 'base64') {
-    const binary = atob(serializedTx)
-    wireBytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) wireBytes[i] = binary.charCodeAt(i)
-  } else {
-    wireBytes = base58Decode(serializedTx)
-  }
+/** Lenient opt-in path of simulateRawTransaction (flows): same result fields plus balance diffs. */
+async function simulateRawTransactionWithDiffs(wireBytes: Uint8Array, rpcUrl: string): Promise<RawSimulationResult> {
   const diff = diffSimulator()
-  const { err, logs } = await diff.simulate(rpcUrl, wireBytes)
+  const sim = await diff.simulate(rpcUrl, wireBytes)
   const reason = diff.sink.result?.balanceChangesUnavailableReason ?? diff.sink.reason
   return {
-    success: err === null,
-    computeUnits: extractComputeUnits(logs),
-    logs,
-    err,
+    ...rawResult(sim),
     balanceChanges: diff.sink.result?.balanceChanges ?? null,
     ...(reason ? { balanceChangesUnavailableReason: reason } : {}),
   }
@@ -1939,6 +2172,7 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
 async function simulateTransactionRpc(
   rpcUrl: string,
   wireBytes: Uint8Array,
+  opts: { replaceRecentBlockhash?: boolean; throwOnRpcError?: boolean } = {},
 ): Promise<{ err: unknown | null; logs: string[]; unitsConsumed?: number | null; loadedAccountsDataSize?: number | null; returnData?: { programId: string; data: string } | null }> {
   const base64 = uint8ArrayToBase64(wireBytes)
   try {
@@ -1954,6 +2188,7 @@ async function simulateTransactionRpc(
             encoding: 'base64',
             sigVerify: false,
             commitment: 'processed',
+            ...(opts.replaceRecentBlockhash ? { replaceRecentBlockhash: true } : {}),
           },
         ],
       }),
@@ -1965,6 +2200,7 @@ async function simulateTransactionRpc(
     }
     const value = data.result?.value
     if (!value) {
+      if (opts.throwOnRpcError) throw new SimulationRpcError(data.error?.message ?? 'simulateTransaction returned no result')
       return { err: data.error?.message ?? 'simulateTransaction RPC error', logs: [] }
     }
     return {
@@ -1977,6 +2213,10 @@ async function simulateTransactionRpc(
         : null,
     }
   } catch (err) {
+    if (opts.throwOnRpcError) {
+      if (err instanceof SimulationRpcError || isRpcRateLimitedError(err)) throw err
+      throw new SimulationRpcError((err as Error).message)
+    }
     return { err: (err as Error).message, logs: [] }
   }
 }

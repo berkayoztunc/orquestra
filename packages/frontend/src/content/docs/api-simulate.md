@@ -21,7 +21,7 @@ Both endpoints read `network` and `rpcUrl` the same way as the rest of the API: 
 POST https://api.orquestra.dev/api/tx/simulate
 ```
 
-Sends the transaction to the RPC's `simulateTransaction` with `sigVerify: false`, so unsigned transactions work. The blockhash is **not** replaced: a transaction whose `recentBlockhash` has expired fails with `BlockhashNotFound`. Use `/api/tx/explain` for transactions with an old blockhash.
+Sends the transaction to the RPC's `simulateTransaction` with `sigVerify: false`, so unsigned transactions work. The blockhash is replaced at simulation time (`replaceRecentBlockhash: true`), so a transaction whose `recentBlockhash` has expired still simulates. Pass `"replaceRecentBlockhash": false` to check the blockhash as well.
 
 ### Body
 
@@ -32,6 +32,7 @@ Sends the transaction to the RPC's `simulateTransaction` with `sigVerify: false`
 | `network` | string | `"mainnet-beta"` | `mainnet-beta`, `devnet`, `testnet`, or an allowlisted HTTPS RPC URL. |
 | `rpcUrl` | string | — | Allowlisted HTTPS RPC URL. Takes precedence over `network`. |
 | `includeDiffs` | boolean | `false` | Also return [balance changes](#balance-changes). Counts against the diff budget. |
+| `replaceRecentBlockhash` | boolean | `true` | `false` simulates with the transaction's own blockhash, so an expired one fails with `BlockhashNotFound`. |
 
 ### Example
 
@@ -91,13 +92,13 @@ curl -X POST https://api.orquestra.dev/api/tx/simulate \
 | Field | Description |
 | --- | --- |
 | `success` | `true` when `err` is `null`. |
-| `computeUnits` | Sum of the top-level `consumed … compute units` log lines. `null` when no such line exists (built-in programs such as System do not log one). |
+| `computeUnits` | Compute units the simulation consumed, as reported by the RPC (`unitsConsumed`); includes built-in programs such as System. |
 | `logs` | Program logs from the RPC. Empty when the RPC call itself failed. |
 | `err` | The RPC's transaction error (for example `{"InstructionError":[0,{"Custom":6001}]}`), or a plain message string when the RPC call failed. |
 | `balanceChanges` | Only with `includeDiffs: true`. `null` when no diff could be made. |
 | `balanceChangesUnavailableReason` | Only when `balanceChanges` is `null`. See [Why a diff is missing](#why-a-diff-is-missing). |
 
-RPC failures (timeouts, rate limits, JSON-RPC errors) do not produce an HTTP error here. They come back with status 200, `success: false` and the message in `err`. `/api/tx/simulate` does not decode program errors; use `/api/tx/explain` for that.
+`success: false` always means the **transaction** failed. When the RPC itself fails (timeout, JSON-RPC error, rate limit) you get an HTTP error instead — see below. `/api/tx/simulate` does not decode program errors; use `/api/tx/explain` for that.
 
 ### Errors
 
@@ -105,8 +106,11 @@ RPC failures (timeouts, rate limits, JSON-RPC errors) do not produce an HTTP err
 | --- | --- | --- |
 | 400 | — | Body is not JSON, `serializedTransaction` is missing, or `encoding` is not `base64`/`base58`. |
 | 400 | `RPC_URL_NOT_ALLOWED` | `rpcUrl` or a URL `network` is not on the allowlist. |
+| 400 | `INVALID_TRANSACTION` | `serializedTransaction` is not valid in the given `encoding`, or does not decode to a transaction-sized byte string. |
 | 429 | — | Over 30 requests per minute (see [Rate limits](#rate-limits)). |
-| 500 | — | Anything else, including text that is not valid base64/base58. |
+| 502 | `RPC_ERROR` | The RPC could not run the simulation (timeout, JSON-RPC error). Retry, or pass another `rpcUrl`. |
+| 503 | `RPC_RATE_LIMITED` | The RPC is rate-limiting. Retry after `retryAfter` seconds. |
+| 500 | — | Anything else. |
 
 ## Explain
 
@@ -325,7 +329,7 @@ A failed simulation is not an HTTP error. It returns 200 with `simulation.succes
 
 Balance changes compare the writable accounts (plus the fee payer) before and after the simulation. They are opt-in on `/api/tx/simulate` and on the build and flow endpoints (`includeDiffs: true`, see [Build transactions](/docs/api/build)), and on by default on `/api/tx/explain`. The shape is the same everywhere.
 
-How it works: one `getMultipleAccounts` reads the pre-state, then `simulateTransaction` returns the post-state of the same accounts, pinned to the pre-state slot with `minContextSlot`. Diffs never fail a request: if anything goes wrong, `balanceChanges` is `null` and `balanceChangesUnavailableReason` says why.
+How it works: one `getMultipleAccounts` reads the pre-state, then `simulateTransaction` returns the post-state of the same accounts, pinned to the pre-state slot with `minContextSlot`. If the RPC routes the simulation to a node that has not reached that slot yet, it is retried once without the pin and the slot difference is reported. Diffs never fail a request: if anything goes wrong, `balanceChanges` is `null` and `balanceChangesUnavailableReason` says why.
 
 ### SOL
 
@@ -354,7 +358,7 @@ Each `tokens[]` entry is an SPL Token or Token-2022 token account whose balance 
 
 ### Accuracy
 
-- `preSlot` and `simulationSlot` are the slots of the two reads. `slotGap` is the difference. When it is above 0, `approximate` is `true` and an `approximate_diff` warning is added: busy accounts may include other transactions' changes.
+- `preSlot` and `simulationSlot` are the slots of the two reads. `slotGap` is the absolute difference. When it is above 0, `approximate` is `true` and an `approximate_diff` warning is added: busy accounts may include other transactions' changes.
 - At most 64 accounts are compared. With more writable accounts, `truncated` is `true` and a `diff_truncated` warning is added.
 - No diff is made for a transaction that fails in simulation (`simulation_failed`).
 
@@ -485,7 +489,7 @@ To protect shared RPC endpoints, one explain request makes at most 4 RPC calls:
 
 1. lookup tables (v0 only, one batched read),
 2. pre-state (`getMultipleAccounts`),
-3. `simulateTransaction` (plus one retry without inner instructions if the RPC answers `-32602`),
+3. `simulateTransaction` (plus one retry without inner instructions if the RPC answers `-32602`, or without `minContextSlot` if it answers `-32016`),
 4. mint decimals for changed token balances (one batched read, up to 16 mints; cached).
 
-The pre-state read is skipped when fewer than 2 calls are left, so the simulation itself always has one. Rate-limit answers (429) are never retried. `/api/tx/simulate` with `includeDiffs` uses the same 4-call budget for the diff, plus one lookup-table read for v0 transactions that use them.
+The pre-state read is skipped when fewer than 2 calls are left, so the simulation itself always has one. Rate-limit answers (429) are never retried. `/api/tx/simulate` with `includeDiffs` uses the same 4-call budget, lookup-table read included.

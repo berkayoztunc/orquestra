@@ -292,6 +292,33 @@ describe('simulateWithDiffs (mock RPC)', () => {
     expect(r.balanceChanges).not.toBeNull()
   })
 
+  test('-32016 (node behind minContextSlot) → ONE retry without minContextSlot', async () => {
+    const tx = await transferTx()
+    const calls = mockRpc((method, _params, i) => {
+      if (method === 'getMultipleAccounts') return multipleAccounts([account(10n * SOL, SYSTEM_PROGRAM), account(SOL, SYSTEM_PROGRAM)])
+      if (i === 1) return { error: { code: -32016, message: 'Minimum context slot has not been reached' } }
+      return simResult({ accounts: [account(8n * SOL - 5000n, SYSTEM_PROGRAM), account(3n * SOL, SYSTEM_PROGRAM)] })
+    })
+    const r = await simulateWithDiffs(tx, RPC)
+    expect(calls.map((c) => c.method)).toEqual(['getMultipleAccounts', 'simulateTransaction', 'simulateTransaction'])
+    expect(calls[1].params[1].minContextSlot).toBeDefined()
+    expect(calls[2].params[1].minContextSlot).toBeUndefined()
+    expect(r.simulated).toBe(true)
+    expect(r.balanceChanges).not.toBeNull()
+  })
+
+  test('-32016 twice gives up (simulation_error)', async () => {
+    const tx = await transferTx()
+    const calls = mockRpc((method) =>
+      method === 'getMultipleAccounts'
+        ? multipleAccounts([account(SOL, SYSTEM_PROGRAM), null])
+        : { error: { code: -32016, message: 'Minimum context slot has not been reached' } },
+    )
+    const r = await simulateWithDiffs(tx, RPC)
+    expect(calls).toHaveLength(3)
+    expect(r.balanceChangesUnavailableReason).toBe('simulation_error')
+  })
+
   test('a second -32602 gives up (invalid_params)', async () => {
     const tx = await transferTx()
     const calls = mockRpc((method) =>

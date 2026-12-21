@@ -8,6 +8,7 @@
  * what Anchor and Codama v1 responses return.
  */
 import type { CodamaV2IDL, V2Account, V2Node, V2TypeNode } from './types'
+import { typeToString } from './describe'
 import {
   type CodecCtx,
   decodeFromBytes,
@@ -147,25 +148,48 @@ export interface AccountLayoutV2 {
   /** memcmp checks that identify this account type. */
   memcmp: Array<{ offset: number; bytes: Uint8Array }>
   sizeDiscriminator?: number
+  /** Every field path the layout knows about, offset-resolvable or not. */
+  fieldPaths: string[]
+  /** The first variable-size field; fields after it have no fixed offset. */
+  variableField?: VariableFieldV2
 }
 
-function collectFieldOffsets(fields: V2Node[], ctx: CodecCtx, start: number, prefix: string, out: Record<string, number>, depth = 0): number | null {
+/** The first field whose size varies between accounts: every field after it has no fixed offset. */
+export interface VariableFieldV2 {
+  field: string
+  type: string
+  offset: number
+}
+
+function collectFieldOffsets(
+  fields: V2Node[],
+  ctx: CodecCtx,
+  start: number | null,
+  prefix: string,
+  out: Record<string, number>,
+  depth = 0,
+  walk: { paths: string[]; variable?: VariableFieldV2 } = { paths: [] },
+): number | null {
   let offset = start
   for (const field of fields) {
+    const path = prefix ? `${prefix}.${field.identifier}` : field.identifier
+    walk.paths.push(path)
     if ((field.type?.transforms ?? []).length === 0) {
       const nested = structFieldsOf(field.type, ctx)
       if (nested && depth < 16) {
-        const path = prefix ? `${prefix}.${field.identifier}` : field.identifier
-        out[path] = offset
-        const end = collectFieldOffsets(nested.fields, nested.ctx, offset, path, out, depth + 1)
-        if (end === null) return null
-        offset = end
+        if (offset !== null) out[path] = offset
+        offset = collectFieldOffsets(nested.fields, nested.ctx, offset, path, out, depth + 1, walk)
         continue
       }
     }
+    if (offset === null) continue
     const size = fixedSizeOf(field.type, ctx)
-    if (size === null) return null
-    out[prefix ? `${prefix}.${field.identifier}` : field.identifier] = offset
+    if (size === null) {
+      walk.variable ??= { field: path, type: typeToString(field.type), offset }
+      offset = null
+      continue
+    }
+    out[path] = offset
     offset += size
   }
   return offset
@@ -178,6 +202,7 @@ export function accountLayoutV2(idl: CodamaV2IDL, accountType: string): AccountL
   const checks = discriminatorChecks(account.discriminators, account.data, ctx)
   const sizeCheck = checks.find((c) => c.kind === 'size')
   const fieldOffsets: Record<string, number> = {}
+  const walk: { paths: string[]; variable?: VariableFieldV2 } = { paths: [] }
   let computed: number | null = null
   let dataType: V2TypeNode = account.data
   let dataCtx = ctx
@@ -189,7 +214,7 @@ export function accountLayoutV2(idl: CodamaV2IDL, accountType: string): AccountL
     }
   } catch { /* unresolved link: no offsets */ }
   if (dataType?.kind === 'structTypeNode' && !(dataType.transforms ?? []).length) {
-    computed = collectFieldOffsets(dataType.fields ?? [], dataCtx, 0, '', fieldOffsets)
+    computed = collectFieldOffsets(dataType.fields ?? [], dataCtx, 0, '', fieldOffsets, 0, walk)
   } else {
     computed = fixedSizeOf(account.data, ctx)
   }
@@ -199,5 +224,7 @@ export function accountLayoutV2(idl: CodamaV2IDL, accountType: string): AccountL
     fieldOffsets,
     memcmp: checks.filter((c) => c.kind !== 'size').map((c) => ({ offset: c.offset, bytes: c.bytes! })),
     sizeDiscriminator: sizeCheck?.size,
+    fieldPaths: walk.paths,
+    ...(walk.variable ? { variableField: walk.variable } : {}),
   }
 }

@@ -818,7 +818,7 @@ describe('program account REST route', () => {
     expect(res.status).toBe(400)
     const json = await res.json() as any
     expect(json.error).toBe('Invalid program account query')
-    expect(json.details.some((detail: any) => detail.field === 'filters')).toBe(true)
+    expect(json.details.some((detail: string) => detail.startsWith('filters: '))).toBe(true)
     expect(called).toBe(false)
   })
 

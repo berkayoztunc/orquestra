@@ -12,7 +12,8 @@ import { recordFlowRun } from '../services/flow-runs'
 import { listFlows, getFlowMetadata } from '../services/flow-catalog'
 import { cachePlan, estimateFlow } from '../services/flow-estimator'
 import { TxOptionError, validateTxOptions, isTxV1Disabled } from '../services/tx-v1'
-import { rpcErrorResponse } from '../middleware/error-handler'
+import { isRpcRateLimitedError, rpcRetryAfterSec } from '../utils/rpc-guard'
+import { markDiffsUnavailable, parseFlowNetwork } from '../flow-engine/request-checks'
 import { consumeRateLimit, clientIdentifier, DIFF_RATE_LIMIT } from '../middleware/rate-limit'
 
 registerAllNodes()
@@ -70,6 +71,61 @@ function systemErrorResponse(c: Context<Env>, route: string, err: unknown) {
 }
 
 /**
+ * The one 503 shape for an upstream Solana RPC out of quota, whether it surfaced inside
+ * a node (`nodeId` set) or outside the run (`nodeId: null`). `extra` carries
+ * `watermark: 'estimate'` on the estimate route.
+ */
+function rpcRateLimitedResponse(
+  c: Context<Env>,
+  retryAfter: number,
+  nodeId: string | null,
+  extra: Record<string, unknown> = {},
+) {
+  c.header('Retry-After', String(retryAfter))
+  return c.json(
+    {
+      ok: false,
+      ...extra,
+      kind: 'rpc_rate_limited',
+      code: 'RPC_RATE_LIMITED',
+      reason: 'Solana RPC rate limit reached. Please retry shortly.',
+      retryAfter,
+      nodeId,
+    },
+    503,
+  )
+}
+
+/** Route-level catch: RPC quota → 503 (shared shape), anything else → systemErrorResponse. */
+function caughtErrorResponse(c: Context<Env>, route: string, err: unknown, extra: Record<string, unknown> = {}) {
+  if (isRpcRateLimitedError(err)) return rpcRateLimitedResponse(c, rpcRetryAfterSec(err), null, extra)
+  return systemErrorResponse(c, route, err)
+}
+
+function notFoundResponse(c: Context<Env>, slug: string) {
+  return c.json({ ok: false, kind: 'not_found', reason: `No published flow with slug "${slug}".` }, 404)
+}
+
+/**
+ * Reads a JSON object body. An empty body is `{}`; anything that is not a JSON object
+ * is an error the route turns into a 400 (never silently treated as `{}`).
+ */
+async function readJsonObject(c: Context<Env>): Promise<{ ok: true; body: Record<string, unknown> } | { ok: false; reason: string }> {
+  const text = await c.req.text()
+  if (text.trim() === '') return { ok: true, body: {} }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return { ok: false, reason: 'Request body is not valid JSON.' }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, reason: 'Request body must be a JSON object.' }
+  }
+  return { ok: true, body: parsed as Record<string, unknown> }
+}
+
+/**
  * GET /flows — catalog listing/search, read from the D1 `flows`/`flow_versions`
  * registry (migration 024). Empty until something is actually published —
  * there is no built-in/bundled flow data. Query params: `q` (free-text),
@@ -86,9 +142,7 @@ app.get('/', async (c) => {
     })
     return c.json({ ok: true, flows })
   } catch (err) {
-    const rpcError = rpcErrorResponse(c, err)
-    if (rpcError) return rpcError
-    return systemErrorResponse(c, 'GET /flows', err)
+    return caughtErrorResponse(c, 'GET /flows', err)
   }
 })
 
@@ -97,14 +151,10 @@ app.get('/:slug', async (c) => {
   const slug = c.req.param('slug')
   try {
     const flow = await getFlowMetadata(c.env.DB, slug)
-    if (!flow) {
-      return c.json({ ok: false, kind: 'not_found', reason: `No published flow with slug "${slug}".` }, 404)
-    }
+    if (!flow) return notFoundResponse(c, slug)
     return c.json({ ok: true, ...flow })
   } catch (err) {
-    const rpcError = rpcErrorResponse(c, err)
-    if (rpcError) return rpcError
-    return systemErrorResponse(c, `GET /flows/${slug}`, err)
+    return caughtErrorResponse(c, `GET /flows/${slug}`, err)
   }
 })
 
@@ -130,7 +180,9 @@ app.get('/:slug', async (c) => {
 app.post('/', ingestKeyMiddleware, async (c) => {
   try {
     type PublishBody = { fdl?: FlowDocument; tier?: string; publish?: boolean }
-    const body = await c.req.json<PublishBody>().catch((): PublishBody => ({}))
+    const parsed = await readJsonObject(c)
+    if (!parsed.ok) return c.json({ ok: false, kind: 'bad_request', reason: parsed.reason }, 400)
+    const body = parsed.body as PublishBody
 
     if (!body.fdl) {
       return c.json({ ok: false, kind: 'bad_request', reason: 'body.fdl is required.' }, 400)
@@ -171,9 +223,7 @@ app.post('/', ingestKeyMiddleware, async (c) => {
 
     return c.json({ ok: true, ...result })
   } catch (err) {
-    const rpcError = rpcErrorResponse(c, err)
-    if (rpcError) return rpcError
-    return systemErrorResponse(c, 'POST /flows', err)
+    return caughtErrorResponse(c, 'POST /flows', err)
   }
 })
 
@@ -185,12 +235,24 @@ app.post('/', ingestKeyMiddleware, async (c) => {
  */
 app.post('/:slug/estimate', async (c) => {
   const slug = c.req.param('slug')
+  const watermark = { watermark: 'estimate' as const }
   try {
-    type EstimateBody = { inputs?: Record<string, unknown>; network?: string; rpcUrlOverride?: string; txVersion?: string; includeDiffs?: boolean }
-    const body = await c.req.json<EstimateBody>().catch((): EstimateBody => ({ inputs: {} }))
+    type EstimateBody = { inputs?: unknown; network?: unknown; rpcUrlOverride?: string; txVersion?: string; includeDiffs?: boolean }
+    const parsed = await readJsonObject(c)
+    if (!parsed.ok) return c.json({ ok: false, kind: 'bad_request', reason: parsed.reason }, 400)
+    const body = parsed.body as EstimateBody
 
-    const { rpcUrl } = resolveSolanaRpcUrl({
-      network: body.network ?? 'mainnet',
+    if (body.inputs !== undefined && (body.inputs === null || typeof body.inputs !== 'object' || Array.isArray(body.inputs))) {
+      return c.json({ ok: false, kind: 'invalid_input', reason: '`inputs` must be a JSON object of input name → value.' }, 400)
+    }
+    const inputs = (body.inputs ?? {}) as Record<string, unknown>
+
+    // Unknown names are rejected (a typo used to run on mainnet); meta.networks is checked in estimateFlow.
+    const network = parseFlowNetwork(body.network)
+    if (!network.ok) return c.json({ ok: false, kind: 'invalid_input', reason: network.reason }, 400)
+
+    const { rpcUrl, cluster } = resolveSolanaRpcUrl({
+      network: typeof body.network === 'string' ? body.network : 'mainnet-beta',
       rpcUrlOverride: body.rpcUrlOverride,
       env: c.env,
     })
@@ -212,40 +274,32 @@ app.post('/:slug/estimate', async (c) => {
       ...(diffsAllowed ? { includeDiffs: true } : {}),
     }
 
-    const outcome = await estimateFlow(c.env.DB, ctx, slug, body.inputs ?? {})
+    const outcome = await estimateFlow(c.env.DB, ctx, slug, inputs, {
+      // rpcUrlOverride wins over network, and its cluster cannot be checked against meta.networks.
+      network: cluster === 'custom' ? 'custom' : network.network,
+    })
     if (!outcome.ok) {
-      return c.json({ ok: false, watermark: 'estimate', kind: outcome.kind, reason: outcome.reason }, 404)
+      if (outcome.kind === 'not_found') return notFoundResponse(c, slug)
+      const { ok: _ok, ...rest } = outcome
+      return c.json({ ok: false, ...rest }, 400)
     }
 
-    const { versionHash, latencyMs, result } = outcome.outcome
+    const { versionHash, latencyMs, result, declaredOutputs } = outcome.outcome
     c.executionCtx?.waitUntil(
-      recordFlowRun(c.env.DB, { versionHash, inputs: body.inputs ?? {}, result, latencyMs }).catch((err) =>
+      recordFlowRun(c.env.DB, { versionHash, inputs, result, latencyMs }).catch((err) =>
         console.error(`failed to record flow_runs row for ${slug}`, err),
       ),
     )
 
     if (!result.ok && result.error.code === 'RPC_RATE_LIMITED') {
-      const retryAfter = result.error.retryAfterSec ?? 30
-      c.header('Retry-After', String(retryAfter))
-      return c.json(
-        {
-          ok: false,
-          watermark: 'estimate',
-          kind: 'rpc_rate_limited',
-          code: 'RPC_RATE_LIMITED',
-          reason: 'Solana RPC rate limit reached. Please retry shortly.',
-          retryAfter,
-          nodeId: result.error.nodeId ?? null,
-        },
-        503,
-      )
+      return rpcRateLimitedResponse(c, result.error.retryAfterSec ?? 30, result.error.nodeId ?? null, watermark)
     }
 
     if (!result.ok) {
       return c.json(
         {
           ok: false,
-          watermark: 'estimate',
+          ...watermark,
           kind: 'run_error',
           reason: result.error.message,
           nodeId: result.error.nodeId ?? null,
@@ -255,16 +309,20 @@ app.post('/:slug/estimate', async (c) => {
       )
     }
 
+    const diffsRefused = diffsRequested && !diffsAllowed
+    if (diffsRefused) markDiffsUnavailable(result.nodeOutputs)
+
     return c.json({
       ok: true,
-      watermark: 'estimate',
+      ...watermark,
+      // Declared output name → value (e.g. `result.transactions`), as listed by GET /flows/:slug.
+      result: declaredOutputs,
+      // Every node's output keyed by node id — kept for compatibility and debugging.
       outputs: result.nodeOutputs,
-      ...(diffsRequested && !diffsAllowed ? { balanceChangesUnavailableReason: 'diff_rate_limited' } : {}),
+      ...(diffsRefused ? { balanceChangesUnavailableReason: 'diff_rate_limited' } : {}),
     })
   } catch (err) {
-    const rpcError = rpcErrorResponse(c, err)
-    if (rpcError) return rpcError
-    return systemErrorResponse(c, `POST /flows/${slug}/estimate`, err)
+    return caughtErrorResponse(c, `POST /flows/${slug}/estimate`, err, watermark)
   }
 })
 

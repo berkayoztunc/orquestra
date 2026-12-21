@@ -19,14 +19,15 @@ Every flow response is JSON with an `ok` boolean.
 - `ok: true`: the request worked. Other fields depend on the endpoint.
 - `ok: false`: the request failed. `kind` says what kind of failure it is and `reason` is a readable message.
 
-Run responses (`/estimate`) also carry `watermark: "estimate"`. It marks the result as a preview: nothing was signed, sent or paid for.
+Run responses (`/estimate`) that got as far as running the flow also carry `watermark: "estimate"`. It marks the result as a preview: nothing was signed, sent or paid for. Requests rejected before the run (`400`, `404`) have no watermark.
 
 | `kind` | Status | Meaning |
 | --- | --- | --- |
+| `bad_request` | 400 | The body is not valid JSON, or not a JSON object. |
 | `not_found` | 404 | No published flow with that slug. |
-| `invalid_input` | 400 | Bad `txVersion`, `txVersion: "v1"` while v1 is disabled on the server, or an RPC URL that is not allowed. |
+| `invalid_input` | 400 | Missing or wrongly typed flow inputs, an unknown `network`, a network the flow does not support, bad `txVersion` (or `v1` while it is disabled on the server), or an RPC URL that is not allowed. |
 | `run_error` | 422 | A step failed with these inputs. `nodeId` names the step. |
-| `rpc_rate_limited` | 503 | The Solana RPC is out of quota. Wait `retryAfter` seconds. |
+| `rpc_rate_limited` | 503 | The Solana RPC is out of quota. Wait `retryAfter` seconds (also in the `Retry-After` header). |
 | `system_error` | 500 | A server problem. Not necessarily caused by the flow or the inputs. Retry, and report it if it persists. |
 
 ## Rate limits
@@ -109,12 +110,12 @@ curl "https://api.orquestra.dev/flows?q=transfer&limit=1"
 | `intent` | string | What the flow does, for example `swap`. |
 | `protocol` | string \| null | Protocol label. |
 | `tier` | string | `instruction`, `intent` or `composed`. |
-| `meta` | object | `slug`, `name`, `intent`, and optional `description`, `protocol`, `programs`, `networks`. `networks` is informational; it is not enforced. |
+| `meta` | object | `slug`, `name`, `intent`, and optional `description`, `protocol`, `programs`, `networks`. When `networks` is present, runs on any other network are rejected (see [Networks](#networks)). |
 | `inputs` | object | Input name → `{ type, description?, default? }`. See [Input types](#input-types). |
 | `outputs` | object | Declared output name → `{ type, description? }`. Types: `transaction`, `transaction[]`, `json`, `u64`, `string`, `bool`. |
 | `iconUrl` | string \| null | Logo of the flow's first program, when known. |
 
-Errors: `500 system_error`.
+Errors: `500 system_error`, `503 rpc_rate_limited`.
 
 ## Get a flow
 
@@ -153,19 +154,43 @@ curl https://api.orquestra.dev/flows/spl-token-transfer-checked
 | --- | --- |
 | 404 | `{ "ok": false, "kind": "not_found", "reason": "No published flow with slug \"…\"." }` |
 | 500 | `system_error` |
+| 503 | `rpc_rate_limited`, same body as on [Run a flow](#run-errors) without `watermark` |
 
 ### Input types
 
-| Type | Send as |
-| --- | --- |
-| `pubkey` | Base58 address string. |
-| `u64`, `i64` | Integer. Send as a string to avoid JSON number precision loss. |
-| `u32`, `u16`, `u8`, `i32` | Integer. |
-| `bps` | Integer basis points (10000 = 100%). |
-| `string` | String. |
-| `bool` | `true` / `false`. |
+| Type | Send as | Accepted |
+| --- | --- | --- |
+| `pubkey` | Base58 address string. | Must decode to 32 bytes. |
+| `u64`, `i64` | Integer. Send as a string to avoid JSON number precision loss. | Integer number or decimal-digit string within the type's range (`u64`: 0 to 2^64-1). |
+| `u32`, `u16`, `u8`, `i32` | Integer. | Integer number or digit string within the type's range. |
+| `bps` | Integer basis points (10000 = 100%). | Integer from 0 to 65535. |
+| `string` | String. | Any string. |
+| `bool` | `true` / `false`. | JSON boolean, or the strings `"true"` / `"false"`. |
 
-An input with a `default` may be left out; the default is used when the value is missing or `null`. The server does not check that the other inputs are present before running. A missing input usually fails inside the step that needs it, as a `run_error` with a low-level message. Send every input that has no `default`.
+An input is **required** unless it declares a `default` or `optional: true`. A required input that is missing or `null` is an error; a missing input with a `default` gets the default.
+
+The server checks every input against its declared type before it runs anything. Any problem returns `400 invalid_input` with one entry per bad input in `errors`, so you can fix them all in one go:
+
+```json
+{
+  "ok": false,
+  "kind": "invalid_input",
+  "reason": "Flow inputs rejected — missing required input: amount (u64); invalid input: sourceOwner (pubkey). See `errors` for each input.",
+  "errors": [
+    { "name": "sourceOwner", "expected": "pubkey", "problem": "invalid", "message": "\"sourceOwner\" must be a base58 public key (32 bytes); got \"abc\"." },
+    { "name": "amount", "expected": "u64", "problem": "missing", "message": "\"amount\" is required (u64)." }
+  ]
+}
+```
+
+| Field | Description |
+| --- | --- |
+| `errors[].name` | Input name, as declared in `inputs`. |
+| `errors[].expected` | The declared type. |
+| `errors[].problem` | `missing` or `invalid`. |
+| `errors[].message` | Readable explanation, including the received value for `invalid`. |
+
+Keys in `inputs` that the flow does not declare are ignored.
 
 ## Run a flow
 
@@ -178,15 +203,29 @@ Runs the flow's current published version: looks up accounts and state, builds t
 | Name | In | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `slug` | path | string | required | Flow slug. |
-| `inputs` | body | object | `{}` | Input name → value, per the flow's `inputs`. |
-| `network` | body | string | `mainnet` | `mainnet`, `mainnet-beta`, `devnet`, `testnet`, or an `https://` RPC URL. Unknown names fall back to mainnet. |
+| `inputs` | body | object | `{}` | Input name → value, per the flow's `inputs`. Checked before the run; see [Input types](#input-types). |
+| `network` | body | string | `mainnet-beta` | `mainnet-beta` (alias `mainnet`), `devnet`, `testnet`, or an `https://` RPC URL. Case-insensitive. See [Networks](#networks). |
 | `rpcUrlOverride` | body | string | none | `https://` RPC URL. Takes precedence over `network`. |
 | `txVersion` | body | string | flow's choice, else `v0` | `legacy`, `v0` or `v1`. Applies to every compose step that does not set its own version. |
 | `includeDiffs` | body | boolean | `false` | Add per-transaction balance changes to each simulation. See [Balance diffs](#balance-diffs). |
 
 Caller-supplied RPC URLs (`rpcUrlOverride`, or a URL in `network`) are checked against an allowlist: the public Solana clusters plus `*.helius-rpc.com`, `*.quiknode.pro` and `*.rpcpool.com`. A rejected URL returns `400 invalid_input`.
 
-`txVersion` behaves as on the build endpoint ([Transaction format](/docs/api)). Flows default to `v0`, not legacy. A body that is not valid JSON is treated as `{ "inputs": {} }`.
+`txVersion` behaves as on the build endpoint ([Transaction format](/docs/api)). Flows default to `v0`, not legacy.
+
+The body must be a JSON object (an empty body counts as `{}`). Anything that does not parse returns `400 bad_request` with `reason: "Request body is not valid JSON."`.
+
+### Networks
+
+- An unknown `network` name (for example `"devnett"`) returns `400 invalid_input`. It never falls back to mainnet.
+- When the flow's `meta.networks` is set, a run on any other network returns `400 invalid_input` with the list in `supportedNetworks`:
+
+  ```json
+  { "ok": false, "kind": "invalid_input", "reason": "Flow \"squads-create-proposal\" does not support network \"testnet\". Supported: mainnet-beta, devnet.", "supportedNetworks": ["mainnet-beta", "devnet"] }
+  ```
+
+- A flow without `meta.networks` runs on any cluster.
+- With a custom RPC URL (`rpcUrlOverride`, or a URL in `network`) the cluster is unknown, so `meta.networks` is not checked.
 
 ```bash
 curl -X POST https://api.orquestra.dev/flows/spl-token-transfer-checked/estimate \
@@ -207,6 +246,11 @@ curl -X POST https://api.orquestra.dev/flows/spl-token-transfer-checked/estimate
 {
   "ok": true,
   "watermark": "estimate",
+  "result": {
+    "transactions": [
+      { "unsignedTransaction": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA…", "wireFormat": "v0", "instructionCount": 1, "simulation": { "success": true, "…": "…" } }
+    ]
+  },
   "outputs": {
     "srcAta": {
       "address": "BmeV7UWExZeSboQXYW4biUVEx2SyYDVTdWhHoQEQcUFu",
@@ -253,9 +297,16 @@ curl -X POST https://api.orquestra.dev/flows/spl-token-transfer-checked/estimate
 
 ### Outputs
 
-`outputs` holds the output of every step that ran, keyed by the step's id. Steps skipped by a condition are absent. Step ids are chosen by the flow author, so they differ between flows; the declared output names from `GET /flows/{slug}` (for example `transactions`) are not keys here.
+A successful run returns two views of the same data:
 
-To find the transactions, look for the step output that has a `transactions` array (`tx` above). It is the output of the flow's compose step:
+| Field | Keyed by | Use it for |
+| --- | --- | --- |
+| `result` | The flow's declared output names from `GET /flows/{slug}` (for example `transactions`). | Reading the flow's deliverable. Same keys for every run of the flow. |
+| `outputs` | Step (node) id. Every step that ran; steps skipped by a condition are absent. | Debugging and display. Step ids are chosen by the flow author and differ between flows. |
+
+Every declared output appears in `result`. Each name is filled from, in order: the step whose id equals the name; else the last step whose output has a field with that name (so `transactions` is the compose step's `transactions`); else, for `transaction[]` / `transaction` outputs, the compose step's transactions (the first one for `transaction`). An output none of these match is `null`. Values in `result` are the same objects as in `outputs`.
+
+`result.transactions` is the output of the flow's compose step:
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -310,10 +361,16 @@ With `includeDiffs: true`, each `simulation` gains `balanceChanges`: what the tr
 
 When diffs cannot be produced, `balanceChanges` is `null` and `balanceChangesUnavailableReason` says why: `rpc_cooling_down`, `rpc_rate_limited`, `rpc_budget`, `pre_state_failed`, `simulation_failed`, `simulation_error`, `no_accounts_returned`, `invalid_params` or `diff_error`.
 
-Over the 60/min diff budget the run proceeds without diffs, and the reason is reported once at the **top level** of the response instead:
+Over the 60/min diff budget the run proceeds without diffs. The reason `diff_rate_limited` is set at the top level of the response and in every `simulation` entry:
 
 ```json
-{ "ok": true, "watermark": "estimate", "outputs": { "…": "…" }, "balanceChangesUnavailableReason": "diff_rate_limited" }
+{
+  "ok": true,
+  "watermark": "estimate",
+  "result": { "transactions": [ { "unsignedTransaction": "…", "simulation": { "success": true, "…": "…", "balanceChangesUnavailableReason": "diff_rate_limited" } } ] },
+  "outputs": { "…": "…" },
+  "balanceChangesUnavailableReason": "diff_rate_limited"
+}
 ```
 
 Each request with `includeDiffs: true` uses one unit of the diff budget, whether or not the run succeeds.
@@ -322,8 +379,8 @@ Each request with `includeDiffs: true` uses one unit of the diff budget, whether
 
 | Status | Body |
 | --- | --- |
-| 400 | `{ "ok": false, "kind": "invalid_input", "reason": "Invalid txVersion \"v2\" — expected one of: legacy, v0, v1" }` |
-| 404 | `{ "ok": false, "watermark": "estimate", "kind": "not_found", "reason": "No published flow with slug \"…\"." }` |
+| 400 | `bad_request` (body is not JSON), or `invalid_input`: bad inputs (with `errors`, see [Input types](#input-types)), network (see [Networks](#networks)), `txVersion` or RPC URL, e.g. `{ "ok": false, "kind": "invalid_input", "reason": "Invalid txVersion \"v2\" — expected one of: legacy, v0, v1" }` |
+| 404 | `{ "ok": false, "kind": "not_found", "reason": "No published flow with slug \"…\"." }`, the same body as `GET /flows/{slug}` |
 | 422 | `run_error`, see below |
 | 429 | General rate limit, see [Rate limits](#rate-limits) |
 | 500 | `system_error` |
@@ -344,7 +401,7 @@ A `run_error` names the failing step and returns the outputs of the steps that f
 
 `nodeId` is `null` when the failure is not tied to one step, for example `wallTimeMs budget exceeded` or `budget exceeded: rpcCalls`. Each flow has a time budget (default 4000 ms) and call budgets (default 20 RPC reads, 10 external calls).
 
-An RPC quota failure during the run:
+An RPC quota failure returns `503` with a `Retry-After` header and this body. `nodeId` names the step that hit the limit, or is `null` when it happened outside a step:
 
 ```json
 {
@@ -357,8 +414,6 @@ An RPC quota failure during the run:
   "nodeId": "srcAta"
 }
 ```
-
-An RPC quota failure outside the run itself returns `503` with the general shape `{ "error": "Solana RPC rate limit reached. Please retry shortly.", "code": "RPC_RATE_LIMITED", "retryAfter": 30 }`.
 
 ## End-to-end example
 
@@ -398,12 +453,12 @@ curl -X POST https://api.orquestra.dev/flows/spl-token-transfer-checked/estimate
   }'
 ```
 
-If the recipient has no USDC account yet, the flow adds the create-account instruction and `dstAta.exists` is `false`.
+If an input is missing or malformed, you get `400 invalid_input` listing each one; fix them and run again. If the recipient has no USDC account yet, the flow adds the create-account instruction and `outputs.dstAta.exists` is `false`.
 
 **4. Check, then sign.**
 
 1. Confirm `ok` is `true`.
-2. Find the step output with `transactions` (`outputs.tx` here).
+2. Take the transactions from `result.transactions`.
 3. For each transaction, check `simulation.success` and, if you asked for diffs, `simulation.balanceChanges`.
 4. Read `risk.reasons`.
 5. Decode `unsignedTransaction` from base64, sign it with the `sourceOwner` wallet, and send it. With several transactions, send them in order.

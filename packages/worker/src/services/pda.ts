@@ -181,43 +181,147 @@ function constSeedToBytes(seed: RawSeed): { bytes: Uint8Array; description: stri
   return { bytes: new TextEncoder().encode(str), description: str }
 }
 
+/** A type written on the seed itself (legacy IDLs), as a type string, or undefined. */
+function legacySeedType(seed: RawSeed): string | undefined {
+  const t = (seed as any).type
+  return t === undefined || t === null ? undefined : resolveType(t)
+}
+
+/** Name every seed over Solana's 32-byte limit instead of failing generically later. */
+function assertSeedLengths(seeds: Uint8Array[], info: Array<{ name?: string; description?: string; kind: string }>): void {
+  seeds.forEach((bytes, i) => {
+    if (bytes.length > 32) {
+      const label = info[i]?.name ?? info[i]?.description ?? info[i]?.kind ?? `#${i}`
+      throw new PdaSeedError(`Seed "${label}" is ${bytes.length} bytes; a PDA seed can be at most 32 bytes`)
+    }
+  })
+}
+
 /** Get the name / path for an arg or account seed (works with both IDL formats). */
 function seedName(seed: RawSeed): string {
   return seed.path || (typeof seed.value === 'string' ? seed.value : '') || ''
 }
 
 /**
- * Encode a user-supplied value into seed bytes based on arg type.
- * For PDA seeds, strings are raw UTF-8 (no length prefix) and
- * numbers are LE with the same width as the type.
+ * A seed value that cannot be encoded for its declared type. Thrown instead of falling
+ * back to UTF-8 text, which used to produce a valid but wrong address silently.
  */
-function encodeSeedValue(value: any, argType: any): Uint8Array {
-  const t = typeof argType === 'string' ? argType : ''
-
-  // String → raw UTF-8
-  if (t === 'string') return new TextEncoder().encode(String(value))
-
-  // Public key
-  if (t === 'publicKey' || t === 'pubkey') return base58Decode(String(value))
-
-  // Unsigned / signed integers
-  const intTypes: Record<string, number> = {
-    u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4,
-    u64: 8, i64: 8, u128: 16, i128: 16,
+export class PdaSeedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PdaSeedError'
   }
-  if (intTypes[t]) {
-    const size = intTypes[t]
-    const v = BigInt(value)
-    const buf = new Uint8Array(size)
-    for (let i = 0; i < size; i++) buf[i] = Number((v >> BigInt(i * 8)) & 0xffn)
-    return buf
+}
+
+const INT_WIDTHS: Record<string, number> = {
+  u8: 1, i8: 1, u16: 2, i16: 2, u32: 4, i32: 4,
+  u64: 8, i64: 8, u128: 16, i128: 16,
+}
+
+function seedErr(seed: string, type: string | undefined, msg: string): PdaSeedError {
+  return new PdaSeedError(`Seed "${seed}"${type ? ` (${type})` : ''}: ${msg}`)
+}
+
+/** Little-endian fixed-width integer, range-checked (two's complement for signed types). */
+function encodeIntSeed(value: unknown, format: string, seed: string): Uint8Array {
+  const size = INT_WIDTHS[format]
+  let v: bigint
+  if (typeof value === 'bigint') v = value
+  else if (typeof value === 'number' && Number.isInteger(value)) v = BigInt(value)
+  else if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) v = BigInt(value.trim())
+  else throw seedErr(seed, format, `expected an integer (number or decimal string), got ${JSON.stringify(value)}`)
+  const bits = BigInt(size * 8)
+  const signed = format.startsWith('i')
+  const min = signed ? -(1n << (bits - 1n)) : 0n
+  const max = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n
+  if (v < min || v > max) throw seedErr(seed, format, `${v} is out of range (${min}..${max})`)
+  if (v < 0n) v += 1n << bits
+  const buf = new Uint8Array(size)
+  for (let i = 0; i < size; i++) buf[i] = Number((v >> BigInt(i * 8)) & 0xffn)
+  return buf
+}
+
+function encodePubkeySeed(value: unknown, seed: string, type = 'pubkey'): Uint8Array {
+  if (typeof value !== 'string' || !isValidBase58Pubkey(value)) {
+    throw seedErr(seed, type, `expected a base58 public key, got ${JSON.stringify(value)}`)
+  }
+  const bytes = base58Decode(value)
+  if (bytes.length !== 32) throw seedErr(seed, type, `"${value}" does not decode to 32 bytes`)
+  return bytes
+}
+
+/**
+ * Parse a byte-string seed value. Accepted forms: an array of integers 0..255, a
+ * 0x-prefixed hex string, base58 (only when exactly `expectedLength` = 32 bytes, i.e.
+ * a key-like value), or base64.
+ */
+function parseBytesSeed(value: unknown, seed: string, type: string, expectedLength?: number): Uint8Array {
+  let bytes: Uint8Array | null = null
+  if (value instanceof Uint8Array) bytes = value
+  else if (Array.isArray(value)) {
+    if (!value.every((b) => Number.isInteger(b) && b >= 0 && b <= 255)) {
+      throw seedErr(seed, type, 'byte arrays must contain integers 0..255')
+    }
+    bytes = Uint8Array.from(value as number[])
+  } else if (typeof value === 'string') {
+    const s = value.trim()
+    if (/^0x/i.test(s)) {
+      const hex = s.slice(2)
+      if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(hex)) throw seedErr(seed, type, `"${value}" is not valid hex`)
+      bytes = Uint8Array.from(hex.match(/../g) ?? [], (h) => parseInt(h, 16))
+    } else {
+      if (expectedLength === 32 && isValidBase58Pubkey(s)) {
+        const decoded = base58Decode(s)
+        if (decoded.length === 32) bytes = decoded
+      }
+      if (!bytes && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s)) {
+        try { bytes = Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) } catch { bytes = null }
+      }
+      if (!bytes) {
+        throw seedErr(
+          seed,
+          type,
+          `cannot decode "${value}" as bytes — pass a number array, 0x-prefixed hex, base64${expectedLength === 32 ? ' or a base58 32-byte value' : ''}`,
+        )
+      }
+    }
+  } else {
+    throw seedErr(seed, type, `expected bytes (number array, 0x hex or base64), got ${JSON.stringify(value)}`)
+  }
+  if (expectedLength !== undefined && bytes.length !== expectedLength) {
+    throw seedErr(seed, type, `expected exactly ${expectedLength} bytes, got ${bytes.length}`)
+  }
+  return bytes
+}
+
+/**
+ * Encode a user-supplied value into seed bytes based on its DECLARED type.
+ * For PDA seeds, strings are raw UTF-8 (no length prefix), integers are LE at their
+ * declared width, byte arrays/vectors are their raw bytes. A type that cannot be a
+ * seed, or a value that does not fit its type, throws a `PdaSeedError` naming the seed.
+ */
+function encodeSeedValue(value: any, argType: string | undefined, seed: string): Uint8Array {
+  const t = typeof argType === 'string' ? argType.trim() : ''
+  if (!t) {
+    throw seedErr(seed, undefined, 'the IDL does not declare a type for this seed, so it cannot be encoded safely')
   }
 
-  // Bool
-  if (t === 'bool') return new Uint8Array([value ? 1 : 0])
+  if (t === 'string') {
+    if (typeof value !== 'string' && typeof value !== 'number') throw seedErr(seed, t, `expected a string, got ${JSON.stringify(value)}`)
+    return new TextEncoder().encode(String(value))
+  }
+  if (t === 'publicKey' || t === 'pubkey') return encodePubkeySeed(value, seed, t)
+  if (INT_WIDTHS[t]) return encodeIntSeed(value, t, seed)
+  if (t === 'bool') {
+    if (value === true || value === 'true' || value === 1) return new Uint8Array([1])
+    if (value === false || value === 'false' || value === 0) return new Uint8Array([0])
+    throw seedErr(seed, t, `expected true or false, got ${JSON.stringify(value)}`)
+  }
+  if (t === 'bytes' || t === 'Vec<u8>') return parseBytesSeed(value, seed, t)
+  const fixed = /^\[u8;\s*(\d+)\]$/.exec(t)
+  if (fixed) return parseBytesSeed(value, seed, t, Number(fixed[1]))
 
-  // Fallback: treat as raw UTF-8
-  return new TextEncoder().encode(String(value))
+  throw seedErr(seed, t, 'this type cannot be encoded as a PDA seed (supported: string, pubkey, integers, bool, bytes, Vec<u8>, [u8; N])')
 }
 
 // ────────────────────────────────────────────────────────
@@ -229,6 +333,12 @@ function encodeSeedValue(value: any, argType: any): Uint8Array {
  * Used to advance the field offset while scanning an account to reach the target field.
  */
 function primitiveByteSize(type: unknown): number | null {
+  // Fixed-length arrays of primitives (e.g. `[u8; 32]`) have a fixed width too.
+  if (type && typeof type === 'object' && Array.isArray((type as any).array)) {
+    const [inner, count] = (type as any).array
+    const size = primitiveByteSize(inner)
+    return size === null || typeof count !== 'number' ? null : size * count
+  }
   if (typeof type !== 'string') return null
   const table: Record<string, number> = {
     bool: 1, u8: 1, i8: 1,
@@ -299,7 +409,7 @@ async function fetchAccountFieldBytes(
     if (field.name === fieldName) {
       return {
         bytes: rawData.slice(offset, offset + size),
-        type: typeof field.type === 'string' ? field.type : '',
+        type: resolveType(field.type),
       }
     }
     offset += size
@@ -513,7 +623,8 @@ export async function derivePda(
       // The SAME resolver the listing uses. Looking the arg up by its whole dotted name
       // here found nothing, so a seed the listing correctly advertises as `u64` was
       // encoded as UTF-8 text — a different, perfectly valid, silently wrong address.
-      const bytes = encodeSeedValue(val, resolveSeedType(idl, ix, s))
+      // Legacy IDLs carry the type on the seed itself; prefer the resolved arg type.
+      const bytes = encodeSeedValue(val, resolveSeedType(idl, ix, s) ?? legacySeedType(s), name)
       seedBuffers.push(bytes)
       seedInfo.push({ kind: 'arg', name, value: val, hex: toHex(bytes) })
       continue
@@ -551,7 +662,7 @@ export async function derivePda(
         if (val === undefined || val === null || val === '') {
           throw new Error(`Missing seed value for account "${name}" (expected ${seedType})`)
         }
-        const bytes = encodeSeedValue(val, seedType)
+        const bytes = encodeSeedValue(val, seedType, name)
         seedBuffers.push(bytes)
         seedInfo.push({ kind: 'account', name, value: val, hex: toHex(bytes) })
       } else {
@@ -560,9 +671,9 @@ export async function derivePda(
           throw new Error(`Missing seed value for account "${name}" (expected base58 public key)`)
         }
         if (!isValidBase58Pubkey(val)) {
-          throw new Error(`Invalid public key for account seed "${name}": ${val}`)
+          throw new PdaSeedError(`Invalid public key for account seed "${name}": ${val}`)
         }
-        const bytes = base58Decode(val)
+        const bytes = encodePubkeySeed(val, name)
         seedBuffers.push(bytes)
         seedInfo.push({ kind: 'account', name, value: val, hex: toHex(bytes) })
       }
@@ -578,8 +689,7 @@ export async function derivePda(
         throw new Error(`Missing seed value for account_field "${name}"`)
       }
       // `type` may live on the seed itself (new IDL) or be inferred from arg defs
-      const seedType = (s as any).type ?? undefined
-      const bytes = encodeSeedValue(val, seedType)
+      const bytes = encodeSeedValue(val, legacySeedType(s), name)
       seedBuffers.push(bytes)
       seedInfo.push({ kind: 'account_field', name, value: val, hex: toHex(bytes) })
       continue
@@ -599,6 +709,7 @@ export async function derivePda(
     }
   }
 
+  assertSeedLengths(seedBuffers, seedInfo)
   const programBytes = base58Decode(deriveProgramId)
   const [pdaBytes, bump] = await findProgramAddress(seedBuffers, programBytes)
 
@@ -618,19 +729,42 @@ export async function derivePda(
  * Encode a Codama variable PDA seed value to bytes based on CodamaTypeNode.
  * Reuses encodeSeedValue for numeric/primitive types via the resolved type string.
  */
-function encodeCodamaSeedValue(value: any, type: CodamaTypeNode | undefined): Uint8Array {
-  if (!type) return new TextEncoder().encode(String(value))
-  switch (type.kind) {
-    case 'publicKeyTypeNode': return base58Decode(String(value))
-    case 'stringTypeNode': return new TextEncoder().encode(String(value))
-    case 'booleanTypeNode': return new Uint8Array([value ? 1 : 0])
-    case 'numberTypeNode': return encodeSeedValue(value, type.format)
-    case 'bytesTypeNode': {
-      try { return Uint8Array.from(atob(String(value)), (c) => c.charCodeAt(0)) }
-      catch { return new TextEncoder().encode(String(value)) }
-    }
-    default: return new TextEncoder().encode(String(value))
+function encodeCodamaSeedValue(value: any, type: CodamaTypeNode | undefined, seed: string, idl?: CodamaIDL, depth = 0): Uint8Array {
+  if (!type) {
+    throw seedErr(seed, undefined, 'the IDL does not declare a type for this seed, so it cannot be encoded safely')
   }
+  if (depth > 8) throw seedErr(seed, type.kind, 'type nesting too deep')
+  switch (type.kind) {
+    case 'publicKeyTypeNode': return encodePubkeySeed(value, seed)
+    case 'stringTypeNode': return encodeSeedValue(value, 'string', seed)
+    case 'booleanTypeNode': return encodeSeedValue(value, 'bool', seed)
+    case 'numberTypeNode': {
+      if (!INT_WIDTHS[type.format]) throw seedErr(seed, type.format, 'floating-point seeds are not supported')
+      const bytes = encodeIntSeed(value, type.format, seed)
+      return type.endian === 'be' ? bytes.reverse() : bytes
+    }
+    case 'bytesTypeNode': return parseBytesSeed(value, seed, 'bytes')
+    case 'fixedSizeTypeNode': {
+      if (type.type.kind === 'bytesTypeNode') return parseBytesSeed(value, seed, `bytes[${type.size}]`, type.size)
+      const inner = encodeCodamaSeedValue(value, type.type, seed, idl, depth + 1)
+      if (inner.length > type.size) throw seedErr(seed, `fixed(${type.size})`, `encoded value is ${inner.length} bytes, larger than ${type.size}`)
+      const out = new Uint8Array(type.size)
+      out.set(inner)
+      return out
+    }
+    case 'arrayTypeNode': {
+      const isU8 = type.item.kind === 'numberTypeNode' && type.item.format === 'u8'
+      if (isU8 && type.count.kind === 'fixedCountNode') return parseBytesSeed(value, seed, `[u8; ${type.count.value}]`, type.count.value)
+      if (isU8 && type.count.kind === 'remainderCountNode') return parseBytesSeed(value, seed, 'u8[]')
+      break
+    }
+    case 'definedTypeLinkNode': {
+      const def = (idl?.program.definedTypes || []).find((t) => t.name === type.name)
+      if (def) return encodeCodamaSeedValue(value, def.type, seed, idl, depth + 1)
+      break
+    }
+  }
+  throw seedErr(seed, resolveCodamaType(type), 'this type cannot be encoded as a PDA seed')
 }
 
 /**
@@ -728,10 +862,16 @@ async function resolveCodamaSeedBuffers(
   seeds: any[],
   programId: string,
   seedValues: Record<string, any>,
-  instructionArgs?: any[],
+  opts: { idl?: CodamaIDL; instructionArgs?: any[]; linkedSeeds?: any[]; aliases?: Record<string, string> } = {},
 ): Promise<{ buffers: Uint8Array[]; info: PdaDerivationResult['seeds'] }> {
   const buffers: Uint8Array[] = []
   const info: PdaDerivationResult['seeds'] = []
+  const lookup = (name: string): any => {
+    const direct = seedValues[name]
+    if (direct !== undefined && direct !== null && direct !== '') return direct
+    const alias = opts.aliases?.[name]
+    return alias ? seedValues[alias] : direct
+  }
 
   for (const s of seeds) {
     // constantPdaSeedNode
@@ -741,7 +881,10 @@ async function resolveCodamaSeedBuffers(
         const v = s.value as any
         if (v.kind === 'stringValueNode') bytes = new TextEncoder().encode(v.string)
         else if (v.kind === 'bytesValueNode') bytes = Uint8Array.from(atob(v.data || ''), (c) => c.charCodeAt(0))
-        else bytes = new TextEncoder().encode('')
+        else if (v.kind === 'programIdValueNode') bytes = base58Decode(programId)
+        else if (v.kind === 'publicKeyValueNode') bytes = base58Decode(v.publicKey)
+        else if (v.kind === 'numberValueNode' && s.type) bytes = encodeCodamaSeedValue(v.number, s.type, 'constant', opts.idl)
+        else throw new PdaSeedError(`Constant seed value of kind "${v.kind}" is not supported`)
       } else if (s.bytes) {
         bytes = Uint8Array.from(atob(s.bytes), (c) => c.charCodeAt(0))
       } else {
@@ -757,11 +900,11 @@ async function resolveCodamaSeedBuffers(
     // variablePdaSeedNode
     if (s.kind === 'variablePdaSeedNode') {
       const name = s.name || ''
-      const val = seedValues[name]
+      const val = lookup(name)
       if (val === undefined || val === null || val === '') {
         throw new Error(`Missing seed value for "${name}"`)
       }
-      const bytes = encodeCodamaSeedValue(val, s.type)
+      const bytes = encodeCodamaSeedValue(val, s.type, name, opts.idl)
       buffers.push(bytes)
       info.push({ kind: 'arg', name, value: val, hex: toHex(bytes) })
       continue
@@ -770,20 +913,19 @@ async function resolveCodamaSeedBuffers(
     // pdaSeedValueNode (from pdaValueNode.seeds — links a named seed to an account/arg value)
     if (s.kind === 'pdaSeedValueNode') {
       const name = s.name || ''
-      const val = seedValues[name]
+      const val = lookup(name)
       if (val === undefined || val === null || val === '') {
         throw new Error(`Missing seed value for "${name}"`)
       }
-      // Determine encoding from instruction argument type if available
-      const argDef = (instructionArgs || []).find((a: any) => a.name === name)
+      // Encoding comes from a DECLARED type: the instruction argument, the linked PDA's
+      // seed definition, or an account reference (a public key). Never a UTF-8 guess.
+      const argDef = (opts.instructionArgs || []).find((a: any) => a.name === name || a.name === s.value?.name)
+      const linked = (opts.linkedSeeds || []).find((d: any) => d.kind === 'variablePdaSeedNode' && d.name === name)
       let bytes: Uint8Array
-      if (argDef?.type) {
-        bytes = encodeCodamaSeedValue(val, argDef.type)
-      } else if (isValidBase58Pubkey(String(val))) {
-        bytes = base58Decode(String(val))
-      } else {
-        bytes = new TextEncoder().encode(String(val))
-      }
+      if (argDef?.type) bytes = encodeCodamaSeedValue(val, argDef.type, name, opts.idl)
+      else if (linked?.type) bytes = encodeCodamaSeedValue(val, linked.type, name, opts.idl)
+      else if (s.value?.kind === 'accountValueNode' || isValidBase58Pubkey(String(val))) bytes = encodePubkeySeed(val, name)
+      else throw seedErr(name, undefined, 'the IDL does not declare a type for this seed, so it cannot be encoded safely')
       buffers.push(bytes)
       info.push({ kind: 'arg', name, value: val, hex: toHex(bytes) })
       continue
@@ -796,9 +938,10 @@ async function resolveCodamaSeedBuffers(
       info.push({ kind: 'const', description: 'program_id', hex: toHex(bytes) })
       continue
     }
-    // Unknown seed kinds skipped
+    throw new PdaSeedError(`Unsupported PDA seed kind "${s.kind}"`)
   }
 
+  assertSeedLengths(buffers, info)
   return { buffers, info }
 }
 
@@ -821,7 +964,7 @@ export async function deriveCodamaPda(
   // ── 1. program.pdas ──────────────────────────────────────────────────────
   const pdaDef = (idl.program.pdas || []).find((p) => p.name === pdaName)
   if (pdaDef) {
-    const { buffers, info } = await resolveCodamaSeedBuffers(pdaDef.seeds || [], programId, seedValues)
+    const { buffers, info } = await resolveCodamaSeedBuffers(pdaDef.seeds || [], programId, seedValues, { idl })
     const [pdaBytes, bump] = await findProgramAddress(buffers, base58Decode(programId))
     return { pda: base58Encode(pdaBytes), bump, programId, seeds: info }
   }
@@ -841,13 +984,21 @@ export async function deriveCodamaPda(
       ? (idl.program.pdas || []).find((p) => p.name === linkedPdaName)
       : null
 
-    const rawSeeds: any[] = (pdaValue.seeds?.length ? pdaValue.seeds : null) || linkedPdaDef?.seeds || []
-    const { buffers, info } = await resolveCodamaSeedBuffers(
-      rawSeeds,
-      programId,
-      seedValues,
-      ix.arguments,
-    )
+    // A linked PDA definition is authoritative for the seed LIST (constants included);
+    // pdaValueNode.seeds only bind values to its variable seeds. Using the value list on
+    // its own dropped every constant seed and derived a different address.
+    const valueSeeds: any[] = pdaValue.seeds || []
+    const aliases: Record<string, string> = {}
+    for (const v of valueSeeds) {
+      if (v?.name && typeof v.value?.name === 'string') aliases[v.name] = v.value.name
+    }
+    const rawSeeds: any[] = linkedPdaDef?.seeds?.length ? linkedPdaDef.seeds : valueSeeds
+    const { buffers, info } = await resolveCodamaSeedBuffers(rawSeeds, programId, seedValues, {
+      idl,
+      instructionArgs: ix.arguments,
+      linkedSeeds: linkedPdaDef?.seeds,
+      aliases,
+    })
     const [pdaBytes, bump] = await findProgramAddress(buffers, base58Decode(programId))
     return { pda: base58Encode(pdaBytes), bump, programId, seeds: info }
   }

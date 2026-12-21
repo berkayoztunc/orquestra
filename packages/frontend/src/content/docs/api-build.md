@@ -46,30 +46,51 @@ Responses carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Re
 | `encoding` | `"base58"` \| `"base64"` | `base58` (`base64` for v1) | Encoding of `serializedTransaction` and `transaction`. `base64` is what `sendTransaction` expects today. |
 | `txVersion` | `"legacy"` \| `"v0"` \| `"v1"` | `legacy` | Transaction format. See [Transaction formats](#transaction-formats). |
 | `txConfig` | object | — | v1 only. Resource limits and priority fee. Rejected with any other `txVersion`. |
-| `remainingAccounts` | array | — | Codama IDLs only. Extra account metas `{ pubkey, isSigner?, isWritable? }` appended after the instruction's accounts, in order. `isSigner` and `isWritable` default to `false`. Ignored for Anchor IDLs on this endpoint. |
+| `remainingAccounts` | array | — | Extra account metas `{ pubkey, isSigner?, isWritable? }` appended after the instruction's accounts, in order (Anchor's `remaining_accounts`). `isSigner` and `isWritable` default to `false`. Each `pubkey` must be a 32-byte base58 key. A signer here gets its own signature slot. |
 | `namedRemainingAccounts` | object | — | Codama v2 only. Group identifier → list of pubkeys or account metas, for remaining-account groups the instruction declares. |
 | `secure` | boolean \| string | `true` | `false` allows building from a manually uploaded IDL. Also accepted as `?secure=false`. See [Manual-IDL projects](/docs/api). |
 
 ### Argument values
 
-Arguments are encoded from the IDL type. Send JSON values like this:
+Arguments are Borsh-encoded from the IDL type. Send JSON values like this:
 
 | IDL type | JSON value | Notes |
 | --- | --- | --- |
-| `u8` `u16` `u32` `i8` `i16` `i32` | number | |
-| `u64` `i64` `u128` `i128` | number or decimal string | Use a string above `9007199254740991`. Amounts are raw base units (lamports, token base units), not UI amounts. |
+| `u8` `u16` `u32` `i8` `i16` `i32` | integer, or decimal string | |
+| `u64` `i64` `u128` `i128` | integer or decimal string | Use a string above `9007199254740991`. Amounts are raw base units (lamports, token base units), not UI amounts. |
 | `f32` `f64` | number | |
-| `bool` | `true` / `false` | |
+| `bool` | `true` / `false` | `"true"` / `"false"` and `1` / `0` are also accepted. |
 | `string` | string | Encoded as UTF-8 with a `u32` length prefix. |
-| `pubkey` / `publicKey` | base58 string | |
-| `bytes` | array of byte numbers | Codama v2 also accepts a base64 string or `{ "encoding", "data" }`. |
+| `pubkey` / `publicKey` | base58 string | Must decode to 32 bytes. |
+| `bytes` | byte array, base64 string, or `"0x"` hex string | `[1, 2, 3]`, `"AQID"` and `"0x010203"` are the same value. A string without `0x` is read as base64. Codama v2 also accepts `{ "encoding", "data" }`. |
 | `option<T>` | value or `null` | `null` is `None`. For Anchor IDLs the key must still be present: send `null`, do not omit it. |
-| `vec<T>` | array | |
-| `[T; N]` | array | Anchor and Codama v1 pad missing items with `0`. |
+| `vec<T>` | array | `vec<u8>` also takes the `bytes` string forms. |
+| `[T; N]` | array of exactly `N` items | `[u8; N]` also takes the `bytes` string forms. A wrong length is rejected. |
 | struct (defined type) | object | One key per field. For Anchor IDLs every field must be present. |
-| enum | string or object | Codama v2 only: `"VariantName"`, `{ "VariantName": data }` or `{ "__kind": "VariantName", ... }`. |
+| enum (defined type) | string, object or index | See [Enums](#enums). |
 
-For Anchor and Codama v1 IDLs, integers are not range-checked: an out-of-range value wraps silently. Codama v2 rejects out-of-range and malformed values. Enum arguments are only supported for Codama v2 IDLs.
+### Integer ranges
+
+Every integer is range-checked against its type (`u8` 0–255, `i8` −128–127, … `u128` 0–2¹²⁸−1). Fractions, out-of-range values and non-numeric strings are rejected with `400` and an error that names the argument and the allowed range, for example `Invalid argument "amount": amount: 256 is out of range for u8 (0..255)`. Nothing wraps or truncates.
+
+### Enums
+
+An enum is encoded as a `u8` variant index followed by the variant's fields (Codama IDLs may declare a different index size or explicit variant discriminators; those are honored). Accepted forms:
+
+| Form | Example | Use for |
+| --- | --- | --- |
+| Variant name | `"Buy"` | Unit variants. |
+| One-key object | `{ "Swap": { "amount": "1000", "flag": true } }` | Struct variants: the value holds the named fields. |
+| One-key object with an array | `{ "Sell": [7, 513] }` | Tuple variants: items in order. A single-field tuple also takes the bare value. |
+| Anchor style | `{ "buy": {} }` | Same as `"Buy"`. |
+| `__kind` object | `{ "__kind": "Swap", "amount": "1000", "flag": true }` | Struct variants (Codama-style). |
+| Index | `0` | The variant at that position. |
+
+Variant names match case-insensitively, ignoring `_` and `-`. An unknown variant is rejected with `400` and the list of valid variants.
+
+### Optional accounts
+
+Omit an optional account to pass "none". For Anchor IDLs, and Codama IDLs whose `optionalAccountStrategy` is `programId` (the default), the builder puts the **program id** in that slot, read-only and not a signer. This is the convention programs use to detect a missing optional account; the slot is never dropped, so later accounts keep their positions. Codama instructions with `optionalAccountStrategy: "omitted"` leave the slot out.
 
 ## IDL formats
 
@@ -79,7 +100,7 @@ The same request shape works for every IDL format Orquestra stores, but each for
 | --- | --- | --- | --- |
 | Account names | IDL names exactly. Unknown names are rejected. | IDL names. | IDL identifiers; `snake_case` and `camelCase` both match. |
 | Accounts filled for you | None. Every non-optional account is required. | Accounts whose IDL `defaultValue` is a fixed public key (for example the System or Token program). | Fixed addresses, the program id, PDAs from their seeds, `payer` / `identity` defaults (set to `feePayer`), account data paths (read over RPC), and argument defaults. |
-| Optional accounts | Omit them; they are left out of the instruction. | Omit them; they are left out. | Filled per the instruction's `optionalAccountStrategy` (program id by default). |
+| Optional accounts | Omit them; the program id is passed in their place. | Filled per the instruction's `optionalAccountStrategy` (program id by default). | Filled per the instruction's `optionalAccountStrategy` (program id by default). |
 | Custom resolvers | — | — | Not run. Pass the value yourself in `accounts` or `args`. |
 | Error decoding | Program error from the logs, matched against IDL `errors`. | `Custom(code)` matched against IDL errors, only when this program raised it (not a CPI callee). | `Custom(code)` matched against IDL errors. |
 | Extra response fields | — | — | `intent`, `resolvedArgs`, `simulationReturnData`. |
@@ -115,14 +136,14 @@ Fixed-point, date-time and duration values in Codama v2 are raw integers, never 
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `serializedTransaction` | string | **The transaction to sign.** Wire bytes in `encoding`, with empty signature slots. Decode it, sign it, send it. |
+| `serializedTransaction` | string | **The transaction to sign.** Wire bytes in `encoding`, with one zeroed 64-byte signature slot per required signer (the message header's `numRequiredSignatures`): the fee payer plus every other signer account. Each signer must sign before sending. |
 | `transaction` | string | A JSON summary `{ feePayer, recentBlockhash, instructions: [{ programId, keys, data }] }` encoded as base58 or base64 bytes (`data` inside is base58). It is **not** a Solana transaction; do not sign or send it. |
 | `encoding` | `base58` \| `base64` | Encoding of both fields above. |
 | `wireFormat` | `legacy` \| `v0` \| `v1` | Format of `serializedTransaction`. |
 | `recentBlockhash` | string | Blockhash inside the transaction. |
 | `lastValidBlockHeight` | number | Present only when the server fetched the blockhash. |
 | `blockhashSource` | `client` \| `rpc` | Whether the blockhash came from your request or from the RPC. |
-| `estimatedFee` | number | Estimated fee in lamports: 5000 per signature. For v1 it also includes `txConfig.priorityFeeLamports`. Legacy and v0 never include a priority fee. |
+| `estimatedFee` | number | Estimated fee in lamports: 5000 × the number of required signatures, on every format. For v1 it also includes `txConfig.priorityFeeLamports`. Legacy and v0 never include a priority fee. |
 | `network` | string | `mainnet-beta`, `devnet`, `testnet`, or `custom` when an RPC URL was given. |
 | `rpcUrlHost` | string | Host of the RPC used. Never the full URL, so API keys in it are not echoed. |
 
@@ -177,7 +198,7 @@ Set `"ensureAtas": false` when:
 Notes:
 
 - No check runs when the instruction belongs to the Associated Token Account program itself.
-- With the extra instructions a legacy transaction can exceed 1232 bytes. The build then fails; create the accounts in a separate transaction and rebuild with `ensureAtas: false`, or use `txVersion: "v1"`.
+- With the extra instructions a legacy transaction can exceed 1232 bytes. The build then fails with `400 TX_OPTION_INVALID`; create the accounts in a separate transaction and rebuild with `ensureAtas: false`, or use `txVersion: "v1"`.
 - An ATA that is not an account of the instruction (for example one a program derives internally) is not detected. Create it first.
 - Published flows do not use `ensureAtas`; they create token accounts with their own `resolve.ata` step.
 
@@ -187,7 +208,7 @@ Notes:
 
 | `txVersion` | Format | Limits | Decode with |
 | --- | --- | --- | --- |
-| omitted / `legacy` | Legacy message | 1232 bytes | `Transaction.from(bytes)` |
+| omitted / `legacy` | Legacy message | 1232 bytes | `Transaction.from(bytes)` or `VersionedTransaction.deserialize(bytes)` |
 | `v0` | Versioned message, no lookup tables | 1232 bytes | `VersionedTransaction.deserialize(bytes)` |
 | `v1` | Transaction v1 (SIMD-0385) | 4096 bytes, 64 inline accounts, 64 instructions, 12 signatures, no lookup tables | `@solana/kit` `getTransactionDecoder` |
 
@@ -231,15 +252,16 @@ Errors are JSON with an `error` message. Some add `code`, `details` or `retryAft
 | Status | `code` | When |
 | --- | --- | --- |
 | 400 | — | `accounts`, `args` or `feePayer` missing: `"Missing required fields: accounts, args, feePayer"`. |
-| 400 | — | `"Invalid build request"`, `details` lists problems. Anchor: missing or unknown accounts, invalid public keys, missing arguments or struct fields. Codama v2: also a `missing: { kind, names }` object (`kind` is `account` or `argument`). |
-| 400 | `TX_OPTION_INVALID` | Bad `txVersion` or `txConfig`, `txConfig` without v1, v1 disabled, base58 for a transaction over 1232 bytes, v1 over 4096 bytes or over 64 accounts. |
+| 400 | — | `"Invalid build request"`, `details` lists problems. Anchor pre-checks: missing or unknown accounts, invalid public keys, missing arguments or struct fields. |
+| 400 | — | `"Invalid build request"` with `details` and a `missing: { kind, names }` object (`kind` is `account` or `argument`; `names` the offending accounts or arguments). Any IDL format: missing accounts or arguments, an invalid `feePayer` or account / remaining-account public key, a missing required `namedRemainingAccounts` group, and argument values that do not fit their type (out-of-range or non-integer numbers, unknown enum variants, malformed `bytes`, wrong array length, wrong JSON type). |
+| 400 | `TX_OPTION_INVALID` | Bad `txVersion` or `txConfig`, `txConfig` without v1, v1 disabled, base58 for a transaction over 1232 bytes, a legacy or v0 transaction over 1232 bytes (with or without create-ATA instructions), v1 over 4096 bytes or over 64 accounts. |
 | 400 | `RPC_URL_NOT_ALLOWED` | `rpcUrl` or URL-valued `network` is not allowlisted. |
 | 403 | `MANUAL_IDL_BLOCKED` | The project's IDL was uploaded manually and `secure` is not `false`. The project owner can still build. |
 | 404 | — | Project not found, private, or the instruction does not exist. |
 | 429 | — | Rate limit. Body has `message` and `retryAfter` (seconds); `Retry-After` header. |
 | 503 | `RPC_RATE_LIMITED` | Orquestra's upstream Solana RPC is out of quota. Retry after `retryAfter` seconds. |
 | 503 | `CODAMA_V2_DISABLED` | Building from Codama v2 IDLs is temporarily turned off. |
-| 500 | — | `"Failed to build transaction"`, with the cause in `details`. Includes Codama v1 missing accounts or arguments, a missing required `namedRemainingAccounts` group, an invalid `feePayer`, and legacy or v0 transactions over 1232 bytes. |
+| 500 | — | `"Failed to build transaction"`, with the cause in `details`. Server-side problems only, such as an IDL type the encoder does not support. |
 
 A failed simulation is not an HTTP error. The build returns `200` with `simulationError`, `simulationLogs` and, when it matches, `decodedError`.
 

@@ -33,7 +33,7 @@
       "get": {
         "operationId": "listPdaAccounts",
         "summary": "List PDA-derivable accounts and their seed schemas",
-        "description": "Public projects only. Returns 404 for a private project, even for its owner.",
+        "description": "Public projects need no credentials. A private project is listed only for its owner (Authorization: Bearer <session token>); anyone else gets 404.",
         "tags": [
           "Accounts & PDAs"
         ],
@@ -61,15 +61,24 @@
           },
           "503": {
             "$ref": "#/components/responses/RpcRateLimited"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
           }
-        }
+        },
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/api/{projectId}/pda/derive": {
       "post": {
         "operationId": "derivePda",
         "summary": "Derive a PDA address from seed values",
-        "description": "Pure computation, no chain read. Anchor seeds with a dotted path (account field seeds) are not supported on this endpoint.",
+        "description": "Computes the address and bump. Nothing is read from chain, except Anchor seeds with a dotted path (e.g. board.round_id): put the parent account's address in seedValues under the parent name (\"board\": \"<address>\") and the server fetches that account over the network / rpcUrl RPC and reads the field (fields before it must be fixed-size). Each seed is encoded from its declared type and may be at most 32 bytes; a value that does not fit its type, or a seed type that cannot be a seed, is a 400 INVALID_SEED naming the seed.",
         "tags": [
           "Accounts & PDAs"
         ],
@@ -106,7 +115,7 @@
             }
           },
           "400": {
-            "description": "Validation failure (details is an array) or derivation failure (error 'Failed to derive PDA', details is a string).",
+            "description": "\"Invalid PDA request\" with details [{field, message}] (body not an object, account missing, seedValues not an object, network/rpcUrl not strings); \"Invalid PDA seed\" with code INVALID_SEED and details string (value does not match its declared type, no declared type, or longer than 32 bytes); \"Failed to derive PDA\" with details string (unknown instruction or account, missing seed value, dotted-path parent account missing on chain); code RPC_URL_NOT_ALLOWED.",
             "content": {
               "application/json": {
                 "schema": {
@@ -120,6 +129,9 @@
           },
           "503": {
             "$ref": "#/components/responses/RpcRateLimited"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       }
@@ -161,6 +173,16 @@
               "type": "string",
               "default": "mainnet-beta"
             }
+          },
+          {
+            "name": "rpcUrl",
+            "in": "query",
+            "required": false,
+            "description": "Allowlisted https RPC URL. Takes precedence over network.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
           }
         ],
         "responses": {
@@ -175,7 +197,7 @@
             }
           },
           "400": {
-            "description": "Address has the wrong length.",
+            "description": "Address has the wrong length, or RPC_URL_NOT_ALLOWED.",
             "content": {
               "application/json": {
                 "schema": {
@@ -195,10 +217,17 @@
             }
           },
           "500": {
-            "$ref": "#/components/responses/ErrorWithDetails"
+            "description": "\"Failed to fetch account\" with details.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
           },
           "502": {
-            "description": "RPC request failed.",
+            "description": "RPC request failed, including an address that is not valid base58.",
             "content": {
               "application/json": {
                 "schema": {
@@ -224,15 +253,19 @@
           },
           "503": {
             "$ref": "#/components/responses/RpcRateLimited"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
           }
-        }
+        },
+        "description": "Reads one account with getAccountInfo (commitment confirmed) and decodes it with the project's IDL. Any address works, not only PDAs. An account owned by another program is still returned and decoded, with a warning."
       }
     },
     "/api/{projectId}/program-accounts/query": {
       "post": {
         "operationId": "queryProgramAccounts",
         "summary": "Query program-owned accounts with filters and decode them",
-        "description": "Runs getProgramAccounts (or Helius getProgramAccountsV2) with dataSize/memcmp filters built from the request, then decodes each account with the IDL. At least one selector is required. memcmp and fieldFilters bytes are base58. Pagination only works on Helius RPC.",
+        "description": "Runs getProgramAccounts (or Helius getProgramAccountsV2) against the project's program with dataSize/memcmp filters built from the body, then decodes each account with the IDL. Commitment confirmed. All parameters go in the JSON body; a network query parameter is ignored. At least one selector is required. memcmp and fieldFilters bytes are base58. At most 4 RPC filters in total (accountType discriminator and size discriminator, dataSize, memcmp, fieldFilters), else 400 \"Too many filters\" before the RPC is called. fieldFilters only reach fixed-offset fields: a variable-size field (Option, string, Vec, bytes, map, set, enum with data) or any field after one is a 400 naming the field and its offset. Pagination only works on Helius RPC; without it, results beyond limit are dropped and truncated is true. Each RPC call has a 20 s timeout.",
         "tags": [
           "Accounts & PDAs"
         ],
@@ -269,11 +302,11 @@
             }
           },
           "400": {
-            "description": "Invalid query (details is an array of field errors, or a string for IDL lookup errors), or RPC_URL_NOT_ALLOWED.",
+            "description": "\"Request body must be a JSON object\"; \"Invalid program account query\" with details [\"<field>: <message>\"] (parameter validation or no selector) or [\"<message>\"] (accountType or field not in the IDL, fieldFilters without accountType, variable-size field or a field after one, more than 4 filters); code RPC_URL_NOT_ALLOWED.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiError"
+                  "$ref": "#/components/schemas/ProgramAccountsError"
                 }
               }
             }
@@ -282,10 +315,20 @@
             "$ref": "#/components/responses/ProjectNotFound"
           },
           "500": {
-            "$ref": "#/components/responses/ErrorWithDetails"
+            "description": "\"Failed to query program accounts\" with details [\"<message>\"]: RPC errors and other failures.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProgramAccountsError"
+                }
+              }
+            }
           },
           "503": {
             "$ref": "#/components/responses/RpcRateLimited"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
           }
         }
       }
@@ -379,7 +422,7 @@
             }
           },
           "400": {
-            "description": "Missing required fields; invalid build request (details); TX_OPTION_INVALID; RPC_URL_NOT_ALLOWED.",
+            "description": "\"Missing required fields: accounts, args, feePayer\"; a malformed remainingAccounts entry (not an array, non-base58 pubkey, non-boolean isSigner/isWritable); \"Invalid build request\" with details (Anchor pre-checks: missing or unknown accounts, invalid public keys, missing arguments or struct fields); \"Invalid build request\" with details and missing {kind, names} for any IDL format: missing accounts or arguments, invalid feePayer or account / remaining-account pubkey, missing required namedRemainingAccounts group, or argument values that do not fit their type (out-of-range or non-integer numbers, unknown enum variants, malformed bytes, wrong array length, wrong JSON type); TX_OPTION_INVALID (bad txVersion / txConfig, txConfig without v1, v1 disabled, base58 over 1232 bytes, legacy or v0 transaction over 1232 bytes with or without create-ATA instructions, v1 over 4096 bytes or 64 accounts); RPC_URL_NOT_ALLOWED.",
             "content": {
               "application/json": {
                 "schema": {
@@ -399,7 +442,7 @@
             }
           },
           "404": {
-            "description": "Project not found or not visible to the caller, or instruction not found.",
+            "description": "Project not found or not visible to the caller, or instruction not found (Codama v1 adds details).",
             "content": {
               "application/json": {
                 "schema": {
@@ -426,7 +469,7 @@
             }
           },
           "500": {
-            "description": "Failed to build transaction; cause in details (e.g. Codama v1 missing input, invalid feePayer, legacy/v0 transaction over 1232 bytes).",
+            "description": "\"Failed to build transaction\" with the cause in details. Server-side problems only, such as an IDL type the encoder does not support.",
             "content": {
               "application/json": {
                 "schema": {
@@ -579,7 +622,7 @@
             }
           },
           "404": {
-            "description": "No published flow with that slug.",
+            "description": "not_found: no published flow with that slug.",
             "content": {
               "application/json": {
                 "schema": {
@@ -607,7 +650,7 @@
           "Flows"
         ],
         "summary": "Run a published flow and return unsigned, simulated transactions",
-        "description": "Resolves accounts, builds instructions, composes unsigned transactions and simulates each one. Nothing is signed, sent or paid for. A failed simulation does not fail the run: check each transaction's simulation.success. includeDiffs uses one unit of a separate 60 / 60 s per-IP budget; over it the run proceeds without diffs and the response carries balanceChangesUnavailableReason: diff_rate_limited.",
+        "description": "Checks the network and inputs against the flow's contract, then resolves accounts, builds instructions, composes unsigned transactions and simulates each one. Nothing is signed, sent or paid for. A failed simulation does not fail the run: check each transaction's simulation.success. includeDiffs uses one unit of a separate 60 / 60 s per-IP budget; over it the run proceeds without diffs and the response carries balanceChangesUnavailableReason: diff_rate_limited.",
         "parameters": [
           {
             "$ref": "#/components/parameters/FlowSlug"
@@ -636,7 +679,7 @@
         },
         "responses": {
           "200": {
-            "description": "The run finished. outputs holds every executed step's output keyed by step id.",
+            "description": "The run finished. result holds the declared outputs; outputs holds every executed step's output keyed by step id.",
             "content": {
               "application/json": {
                 "schema": {
@@ -646,7 +689,7 @@
             }
           },
           "400": {
-            "description": "invalid_input: bad txVersion, txVersion v1 while disabled, or a caller-supplied RPC URL that is not allowlisted.",
+            "description": "bad_request: body is not valid JSON or not a JSON object. invalid_input: inputs not an object; missing or wrongly typed inputs (errors[]); unknown network; a network outside meta.networks (supportedNetworks); bad txVersion or v1 while disabled; a caller-supplied RPC URL that is not allowlisted. No watermark.",
             "content": {
               "application/json": {
                 "schema": {
@@ -656,7 +699,7 @@
             }
           },
           "404": {
-            "description": "not_found: no published flow with that slug.",
+            "description": "not_found: no published flow with that slug. Same body as GET /flows/{slug}; no watermark.",
             "content": {
               "application/json": {
                 "schema": {
@@ -682,7 +725,7 @@
             "$ref": "#/components/responses/FlowSystemError"
           },
           "503": {
-            "description": "Solana RPC out of quota. Retry after the Retry-After header. Inside the run the body is FlowRpcRateLimited; outside it, the generic RpcRateLimited shape.",
+            "description": "rpc_rate_limited: Solana RPC out of quota, inside a step (nodeId set) or outside the run (nodeId null). Retry-After set.",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -693,14 +736,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "oneOf": [
-                    {
-                      "$ref": "#/components/schemas/FlowRpcRateLimited"
-                    },
-                    {
-                      "$ref": "#/components/schemas/RpcRateLimited"
-                    }
-                  ]
+                  "$ref": "#/components/schemas/FlowRpcRateLimited"
                 }
               }
             }
@@ -1981,7 +2017,7 @@
       "post": {
         "operationId": "simulateRawTransaction",
         "summary": "Simulate a raw transaction",
-        "description": "Runs simulateTransaction with sigVerify: false (no signature needed). The blockhash is not replaced. RPC failures return 200 with success: false and the message in err. Rate limit: 30/min per IP, shared with the build endpoint. includeDiffs counts against the 60/min diff budget; over it the request runs without diffs (balanceChangesUnavailableReason: diff_rate_limited).",
+        "description": "Runs simulateTransaction with sigVerify: false (no signature needed). The blockhash is replaced at simulation time unless replaceRecentBlockhash is false. success: false always means the transaction failed; RPC failures are HTTP errors (502 RPC_ERROR, 503 RPC_RATE_LIMITED). Program errors are not decoded (use /api/tx/explain). Rate limit: 30/min per IP, shared with the build endpoint. includeDiffs counts against the 60/min diff budget; over it the request runs without diffs (balanceChangesUnavailableReason: diff_rate_limited).",
         "tags": [
           "Transactions"
         ],
@@ -1997,7 +2033,7 @@
         },
         "responses": {
           "200": {
-            "description": "Simulation result (also when the transaction or the RPC call failed).",
+            "description": "Simulation result (also when the transaction failed).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2007,7 +2043,7 @@
             }
           },
           "400": {
-            "description": "Invalid JSON, missing serializedTransaction, bad encoding, or RPC_URL_NOT_ALLOWED.",
+            "description": "Invalid JSON, missing serializedTransaction, bad encoding, RPC_URL_NOT_ALLOWED, or INVALID_TRANSACTION (text not valid in the encoding, or not a transaction-sized byte string).",
             "content": {
               "application/json": {
                 "schema": {
@@ -2034,7 +2070,7 @@
             }
           },
           "500": {
-            "description": "Unexpected error, including undecodable base64/base58 text.",
+            "description": "Unexpected error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2042,6 +2078,32 @@
                 }
               }
             }
+          },
+          "502": {
+            "description": "RPC_ERROR: the RPC could not run the simulation (timeout, JSON-RPC error).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error",
+                    "code"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string",
+                      "const": "RPC_ERROR"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/RpcRateLimited"
           }
         }
       }
@@ -2241,24 +2303,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "type": "object",
-              "required": [
-                "error",
-                "code",
-                "retryAfter"
-              ],
-              "properties": {
-                "error": {
-                  "type": "string"
-                },
-                "code": {
-                  "type": "string",
-                  "const": "RPC_RATE_LIMITED"
-                },
-                "retryAfter": {
-                  "type": "integer"
-                }
-              }
+              "$ref": "#/components/schemas/RpcRateLimited"
             }
           }
         }
@@ -2323,7 +2368,7 @@
         }
       },
       "FlowRpcRateLimitedGeneric": {
-        "description": "Solana RPC out of quota.",
+        "description": "rpc_rate_limited: Solana RPC out of quota. Retry after Retry-After / retryAfter seconds.",
         "headers": {
           "Retry-After": {
             "schema": {
@@ -2334,7 +2379,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/RpcRateLimited"
+              "$ref": "#/components/schemas/FlowRpcRateLimited"
             }
           }
         }
@@ -2424,7 +2469,8 @@
             "type": "string"
           },
           "code": {
-            "type": "string"
+            "type": "string",
+            "description": "Present on some errors: INVALID_SEED, RPC_URL_NOT_ALLOWED, RPC_RATE_LIMITED."
           },
           "details": {
             "oneOf": [
@@ -2449,7 +2495,8 @@
                   }
                 }
               }
-            ]
+            ],
+            "description": "Field errors [{field, message}] for request validation, or a message string."
           },
           "address": {
             "type": "string"
@@ -2563,8 +2610,18 @@
           "seedValues": {
             "type": "object",
             "default": {},
-            "description": "Seed values keyed by seed name. Pubkeys as base58; integers as number or decimal string (little-endian at declared width); strings as raw UTF-8; bool; Codama bytes as base64.",
+            "description": "Seed values keyed by seeds[].name from GET /pda; constant seeds are filled in. Encoded from the declared type with no length prefix: pubkey / account seeds as base58 (32 bytes); u8..u128 / i8..i128 as number or decimal string, little-endian at the declared width (out-of-range rejected); string as raw UTF-8; bool as 1 byte; [u8; N] as byte array, 0x-hex, base64, or base58 when N is 32 (exactly N bytes); Vec<u8> / bytes as byte array, 0x-hex or base64. Codama v2 bytes also accept {encoding, data}. Anchor dotted-path seeds take the parent account's address under the parent name.",
             "additionalProperties": true
+          },
+          "network": {
+            "type": "string",
+            "default": "mainnet-beta",
+            "description": "Cluster used to read Anchor dotted-path seeds: mainnet-beta, devnet, testnet, or an allowlisted https RPC URL."
+          },
+          "rpcUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "Allowlisted https RPC URL. Takes precedence over network."
           }
         }
       },
@@ -2626,6 +2683,7 @@
           "address",
           "accountType",
           "programId",
+          "owner",
           "lamports",
           "executable",
           "rentEpoch",
@@ -2642,11 +2700,20 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "IDL account type matched by discriminator; null when nothing matches (data is then null)."
           },
           "programId": {
             "type": "string",
-            "description": "Account owner reported by the RPC. Not checked against the project's program."
+            "description": "The project's program."
+          },
+          "owner": {
+            "type": "string",
+            "description": "Account owner as reported by the RPC."
+          },
+          "warning": {
+            "type": "string",
+            "description": "Present when owner is not the project's program; the decoding may be meaningless."
           },
           "lamports": {
             "type": "integer"
@@ -2661,28 +2728,31 @@
             "$ref": "#/components/schemas/Cluster"
           },
           "slot": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Slot of the RPC read."
           },
           "data": {
             "type": [
               "object",
               "null"
             ],
-            "additionalProperties": true
+            "additionalProperties": true,
+            "description": "Decoded fields, or null. u64/i64 are numbers up to 2^53, else decimal strings; u128/i128 always strings; pubkeys base58; bytes base64; Codama v2 fixed-point/date-time/duration values are raw integers."
           },
           "raw": {
             "type": "string",
-            "description": "Account data, base64."
+            "description": "Full account data, base64. Always present."
           },
           "valueLabels": {
             "type": "object",
             "additionalProperties": {
               "type": "string"
             },
-            "description": "Codama v2 only."
+            "description": "Codama v2 only, when the IDL declares display labels: field name -> label."
           },
           "parseError": {
-            "type": "string"
+            "type": "string",
+            "description": "Present when the type matched but decoding failed; data is null."
           }
         }
       },
@@ -2729,7 +2799,8 @@
         "properties": {
           "accountType": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "IDL account name. Adds the discriminator filter (Codama also a dataSize for a size discriminator unless dataSize is set) and enables fieldFilters."
           },
           "fieldFilters": {
             "type": "array",
@@ -2737,18 +2808,20 @@
             "items": {
               "$ref": "#/components/schemas/FieldFilter"
             },
-            "description": "Requires accountType."
+            "description": "Requires accountType. Each entry becomes a memcmp at the field's offset (dot paths for nested struct fields). Only fixed-offset fields; counts toward the 4-filter total."
           },
           "memcmp": {
             "type": "array",
             "maxItems": 10,
             "items": {
               "$ref": "#/components/schemas/MemcmpFilter"
-            }
+            },
+            "description": "Raw filters; offset is from the start of account data. Counts toward the 4-filter total."
           },
           "dataSize": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "description": "Exact account data length in bytes."
           },
           "limit": {
             "type": "integer",
@@ -2759,7 +2832,7 @@
           "paginationKey": {
             "type": "string",
             "minLength": 1,
-            "description": "Helius getProgramAccountsV2 cursor."
+            "description": "Cursor from a previous response. Helius getProgramAccountsV2 only."
           },
           "changedSinceSlot": {
             "type": "integer",
@@ -2768,7 +2841,8 @@
           },
           "includeRaw": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "Add base64 raw data to every account."
           },
           "network": {
             "type": "string",
@@ -2887,6 +2961,7 @@
           "scanIncomplete",
           "filtersApplied",
           "count",
+          "truncated",
           "accounts"
         ],
         "properties": {
@@ -2906,7 +2981,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Cursor for the next page, or null. Only set by getProgramAccountsV2."
           },
           "rpcMethod": {
             "type": "string",
@@ -2916,10 +2992,12 @@
             ]
           },
           "rpcPages": {
-            "type": "integer"
+            "type": "integer",
+            "description": "RPC pages fetched. Always 1 for getProgramAccounts."
           },
           "scanIncomplete": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "true when V2 paging stopped on its budget (10 pages or 8 s) before reaching limit or the end of the program; a short result is then not proof that no more accounts match."
           },
           "filtersApplied": {
             "type": "array",
@@ -2928,7 +3006,16 @@
             }
           },
           "count": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Number of entries in accounts."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true when plain getProgramAccounts matched more accounts than limit and the rest were dropped. No cursor to resume from; narrow the filters or use a Helius RPC."
+          },
+          "totalMatched": {
+            "type": "integer",
+            "description": "Accounts the RPC matched. Present only when truncated is true."
           },
           "accounts": {
             "type": "array",
@@ -3012,11 +3099,11 @@
           "args": {
             "type": "object",
             "additionalProperties": true,
-            "description": "Argument name -> value. Send {} when the instruction has none. u64/i64/u128/i128 accept numbers or decimal strings (use strings above 2^53-1); pubkeys are base58; option None is null (Anchor requires the key to be present); vec/array are arrays; structs are objects; bytes are byte arrays (Codama v2 also base64). Enums only for Codama v2: \"Variant\", {\"Variant\": data} or {\"__kind\": \"Variant\", ...}."
+            "description": "Argument name -> value, Borsh-encoded from the IDL type. Send {} when the instruction has none. Integers accept numbers or decimal strings (use strings above 2^53-1) and are range-checked against their type: fractions, out-of-range values and non-numeric strings are a 400 naming the argument; nothing wraps. bool also accepts \"true\"/\"false\" and 1/0. Pubkeys are base58. bytes (and vec<u8> / [u8; N]) accept a byte array, a base64 string or a 0x-hex string (Codama v2 also {encoding, data}). option None is null (Anchor requires the key to be present). vec are arrays; [T; N] must have exactly N items. Structs are objects (Anchor requires every field). Enums, every IDL format: \"Variant\", {\"Variant\": {fields}}, {\"Variant\": [tuple items]}, Anchor-style {\"variant\": {}}, {\"__kind\": \"Variant\", ...}, or a variant index; names match case-insensitively ignoring _ and -; an unknown variant is a 400 listing valid variants."
           },
           "feePayer": {
             "type": "string",
-            "description": "Base58 public key of the fee payer. Also pays rent for create-ATA instructions."
+            "description": "Base58 public key of the fee payer. Also pays rent for create-ATA instructions. Invalid: 400 with missing."
           },
           "recentBlockhash": {
             "type": "string",
@@ -3045,7 +3132,7 @@
           "ensureAtas": {
             "type": "boolean",
             "default": true,
-            "description": "Prepend idempotent create-ATA instructions for missing associated token accounts owned by the fee payer or another signer, when the ATA, its mint and the Token/Token-2022 program are accounts of the instruction. Rent paid by feePayer. Set false when the program inits the ATA itself."
+            "description": "Prepend idempotent create-ATA instructions for missing associated token accounts owned by the fee payer or another signer, when the ATA, its mint and the Token/Token-2022 program are accounts of the instruction. Rent paid by feePayer. Set false when the program inits the ATA itself. No check for instructions of the Associated Token Account program itself. With the extra instructions a legacy transaction over 1232 bytes fails with 400 TX_OPTION_INVALID."
           },
           "encoding": {
             "type": "string",
@@ -3073,7 +3160,7 @@
             "items": {
               "$ref": "#/components/schemas/AccountMetaInput"
             },
-            "description": "Codama IDLs only (ignored for Anchor IDLs on this endpoint). Appended after the instruction's accounts, in order."
+            "description": "Every IDL format. Extra account metas appended after the instruction's accounts, in order (Anchor's remaining_accounts). isSigner / isWritable default to false; each pubkey must be a 32-byte base58 key. A signer here gets its own signature slot."
           },
           "namedRemainingAccounts": {
             "type": "object",
@@ -3376,7 +3463,7 @@
           },
           "serializedTransaction": {
             "type": "string",
-            "description": "Unsigned wire transaction in `encoding`. This is what you sign and send."
+            "description": "Unsigned wire transaction in `encoding`, with one zeroed signature slot per required signer. This is what you sign and send."
           },
           "encoding": {
             "type": "string",
@@ -3427,11 +3514,11 @@
             "items": {
               "$ref": "#/components/schemas/AtaRef"
             },
-            "description": "Present only when create-ATA instructions were prepended (ensureAtas)."
+            "description": "Present only when idempotent create-ATA instructions were prepended (ensureAtas). Fee payer pays the rent."
           },
           "estimatedFee": {
             "type": "integer",
-            "description": "Lamports: 5000 per signature; v1 adds txConfig.priorityFeeLamports."
+            "description": "Lamports: 5000 x the number of required signatures (the fee payer plus every other signer), on every format. v1 also adds txConfig.priorityFeeLamports; legacy and v0 never include a priority fee."
           },
           "network": {
             "type": "string",
@@ -3603,7 +3690,7 @@
           },
           "missing": {
             "type": "object",
-            "description": "Codama v2 missing input.",
+            "description": "Present on \"Invalid build request\" for missing or invalid accounts / arguments in any IDL format.",
             "properties": {
               "kind": {
                 "type": "string",
@@ -3671,10 +3758,15 @@
             "type": "string"
           },
           "default": {
-            "description": "Used when the input is missing or null."
+            "description": "Used when the input is missing or null. An input with a default is optional."
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "true makes the input optional without a default."
           }
         },
-        "additionalProperties": true
+        "additionalProperties": true,
+        "description": "An input is required unless it declares default or optional: true. bps is a non-negative integer (max 65535); integer types accept numbers or decimal strings within range; bool accepts true/false or \"true\"/\"false\"."
       },
       "FlowOutputSpec": {
         "type": "object",
@@ -3733,7 +3825,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Informational; not enforced."
+            "description": "When set, /estimate on any other network returns 400 invalid_input with supportedNetworks. Not checked when the run uses a custom RPC URL."
           }
         }
       },
@@ -3800,12 +3892,12 @@
             "type": "object",
             "additionalProperties": true,
             "default": {},
-            "description": "Input name to value, per the flow's inputs. Send u64/i64 as strings."
+            "description": "Input name -> value, per the flow's inputs. Checked before the run: every missing or wrongly typed input is reported in a 400 invalid_input errors[]. Undeclared keys are ignored. Send u64/i64 as strings."
           },
           "network": {
             "type": "string",
-            "default": "mainnet",
-            "description": "mainnet, mainnet-beta, devnet, testnet, or an allowlisted https RPC URL. Unknown names fall back to mainnet."
+            "default": "mainnet-beta",
+            "description": "mainnet-beta (alias mainnet), devnet, testnet, or an allowlisted https RPC URL. Case-insensitive. Any other name returns 400 invalid_input (no fallback). Checked against meta.networks."
           },
           "rpcUrlOverride": {
             "type": "string",
@@ -4159,7 +4251,8 @@
                   "invalid_params",
                   "diff_rate_limited",
                   "diff_error"
-                ]
+                ],
+                "description": "Per simulation, when balanceChanges is null. diff_rate_limited is set on every simulation when the diff budget refused the request."
               }
             }
           }
@@ -4209,6 +4302,7 @@
         "required": [
           "ok",
           "watermark",
+          "result",
           "outputs"
         ],
         "properties": {
@@ -4218,6 +4312,11 @@
           "watermark": {
             "const": "estimate"
           },
+          "result": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Declared output name (from GET /flows/{slug}) -> value. Each name is filled from the step whose id equals it, else the last step whose output has a field of that name, else (transaction[] / transaction outputs) the compose step's transactions (first one for transaction); otherwise null. result.transactions is an array of FlowComposedTransaction."
+          },
           "outputs": {
             "type": "object",
             "description": "Every executed step's output, keyed by step id (author-chosen). Skipped steps are absent. Compose steps return FlowComposeOutput.",
@@ -4225,12 +4324,27 @@
           },
           "balanceChangesUnavailableReason": {
             "const": "diff_rate_limited",
-            "description": "Present only when includeDiffs was requested and the diff budget was exhausted."
+            "description": "Present only when includeDiffs was requested and the diff budget was exhausted; also set on every simulation entry."
           }
         },
         "example": {
           "ok": true,
           "watermark": "estimate",
+          "result": {
+            "transactions": [
+              {
+                "unsignedTransaction": "AQAAAAAA...",
+                "wireFormat": "v0",
+                "instructionCount": 1,
+                "simulation": {
+                  "success": true,
+                  "computeUnits": 105,
+                  "logs": [],
+                  "err": null
+                }
+              }
+            ]
+          },
           "outputs": {
             "dstAta": {
               "address": "FGETo8T8wMcN2wCjav8VK6eh3dLk63evNDPxzLSJra8B",
@@ -4273,13 +4387,10 @@
           "ok": {
             "const": false
           },
-          "watermark": {
-            "const": "estimate",
-            "description": "Present on /estimate not_found responses."
-          },
           "kind": {
             "type": "string",
             "enum": [
+              "bad_request",
               "not_found",
               "invalid_input",
               "system_error"
@@ -4287,6 +4398,20 @@
           },
           "reason": {
             "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowInputIssue"
+            },
+            "description": "invalid_input for flow inputs only: one entry per missing or invalid input."
+          },
+          "supportedNetworks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "invalid_input for a network outside the flow's meta.networks only."
           }
         }
       },
@@ -4330,7 +4455,6 @@
         "type": "object",
         "required": [
           "ok",
-          "watermark",
           "kind",
           "code",
           "reason",
@@ -4342,7 +4466,8 @@
             "const": false
           },
           "watermark": {
-            "const": "estimate"
+            "const": "estimate",
+            "description": "Present on /flows/{slug}/estimate only."
           },
           "kind": {
             "const": "rpc_rate_limited"
@@ -4360,7 +4485,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Step that hit the limit, or null when it happened outside a step."
           }
         }
       },
@@ -5549,6 +5675,11 @@
           "includeDiffs": {
             "type": "boolean",
             "default": false
+          },
+          "replaceRecentBlockhash": {
+            "type": "boolean",
+            "default": true,
+            "description": "Replace the blockhash at simulation time. false: an expired blockhash fails with BlockhashNotFound."
           }
         }
       },
@@ -5569,7 +5700,7 @@
               "integer",
               "null"
             ],
-            "description": "Sum of top-level 'consumed' log lines."
+            "description": "Compute units consumed as reported by the RPC (unitsConsumed), including built-in programs; falls back to the logs, null when unavailable."
           },
           "logs": {
             "type": "array",
@@ -5578,7 +5709,7 @@
             }
           },
           "err": {
-            "description": "RPC transaction error object, a message string when the RPC call failed, or null."
+            "description": "RPC transaction error object, or null on success."
           },
           "balanceChanges": {
             "oneOf": [
@@ -6338,6 +6469,61 @@
           },
           "retryAfter": {
             "type": "integer"
+          }
+        }
+      },
+      "ProgramAccountsError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "RPC_URL_NOT_ALLOWED or RPC_RATE_LIMITED."
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Always a list of strings on this route, e.g. \"limit: limit must be an integer between 1 and 100\"."
+          },
+          "retryAfter": {
+            "type": "integer"
+          }
+        }
+      },
+      "FlowInputIssue": {
+        "type": "object",
+        "required": [
+          "name",
+          "expected",
+          "problem",
+          "message"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Declared input name."
+          },
+          "expected": {
+            "type": "string",
+            "description": "Declared input type, e.g. pubkey or u64."
+          },
+          "problem": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "invalid"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "Readable explanation, including the received value for invalid."
           }
         }
       }

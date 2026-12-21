@@ -272,6 +272,17 @@ export class MissingInputError extends Error {
   }
 }
 
+/**
+ * A caller-supplied value is present but unusable (bad pubkey, out-of-range integer, unknown
+ * enum variant…). Extends MissingInputError so every caller that maps that to a 400 does the same here.
+ */
+export class InvalidInputError extends MissingInputError {
+  constructor(message: string, kind: 'account' | 'argument', names: string[]) {
+    super(message, kind, names)
+    this.name = 'InvalidInputError'
+  }
+}
+
 interface ResolvedAccount {
   pubkey: string
   isPda: boolean
@@ -641,7 +652,12 @@ class InstructionResolver {
     let data: Uint8Array = new Uint8Array(0)
     if (ix.data) {
       const payload = this.dataFields.isStruct ? values : values.data
-      data = encodeToBytes(ix.data, payload, this.dataFields.ctx, 'data')
+      try {
+        data = encodeToBytes(ix.data, payload, this.dataFields.ctx, 'data')
+      } catch (err) {
+        // Values were resolved above; an encode failure here is a value the type rejects.
+        throw new InvalidInputError((err as Error).message, 'argument', [])
+      }
     }
     this.checkDiscriminators(data)
 
@@ -649,13 +665,13 @@ class InstructionResolver {
     for (const group of ix.remainingAccounts ?? []) {
       const given = getByIdentifier(this.inputs.namedRemainingAccounts ?? {}, group.identifier)
       if (!given.found || given.value == null) {
-        if (!group.isOptional) throw new Error(`Missing remaining accounts "${group.identifier}" — pass them in "namedRemainingAccounts" (an empty list is allowed)`)
+        if (!group.isOptional) throw new MissingInputError(`Missing remaining accounts "${group.identifier}" — pass them in "namedRemainingAccounts" (an empty list is allowed)`, 'account', [group.identifier])
         continue
       }
-      if (!Array.isArray(given.value)) throw new Error(`Remaining accounts "${group.identifier}" must be a list`)
+      if (!Array.isArray(given.value)) throw new InvalidInputError(`Remaining accounts "${group.identifier}" must be a list`, 'account', [group.identifier])
       given.value.forEach((entry: string | RemainingAccountInput, i: number) => {
         const e = typeof entry === 'string' ? { pubkey: entry } : entry
-        if (!isBase58Address(e?.pubkey)) throw new Error(`Remaining account ${group.identifier}[${i}] is not a valid public key`)
+        if (!isBase58Address(e?.pubkey)) throw new InvalidInputError(`Remaining account ${group.identifier}[${i}] is not a valid public key`, 'account', [`${group.identifier}[${i}]`])
         metas.push({
           name: `${group.identifier}[${i}]`,
           pubkey: e.pubkey,

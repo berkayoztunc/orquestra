@@ -83,7 +83,7 @@ function intRange(format: string): { min: bigint; max: bigint } {
   return spec.signed ? { min: -(1n << (bits - 1n)), max: (1n << (bits - 1n)) - 1n } : { min: 0n, max: (1n << bits) - 1n }
 }
 
-function encodeInteger(node: V2Node, value: unknown, what = 'value'): Uint8Array {
+export function encodeInteger(node: V2Node, value: unknown, what = 'value'): Uint8Array {
   const format = String(node.format)
   const v = toBigIntValue(value, what)
   const { min, max } = intRange(format)

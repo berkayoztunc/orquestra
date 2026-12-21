@@ -169,6 +169,9 @@ export interface RpcBudget {
   remaining: number
 }
 
+/** JSON-RPC error: the node is behind the requested minContextSlot. */
+const MIN_CONTEXT_SLOT_NOT_REACHED = -32016
+
 class RpcJsonError extends Error {
   constructor(
     public readonly code: number,
@@ -466,13 +469,15 @@ export function computeBalanceChanges(input: DiffInput): BalanceChanges {
     }
   })
 
-  const slotGap = input.preSlot != null && input.simulationSlot != null ? Math.max(0, input.simulationSlot - input.preSlot) : null
+  // Either direction counts: a simulation on a node BEHIND the pre-state read (possible after the
+  // -32016 retry) compares two different states just as much as one ahead of it.
+  const slotGap = input.preSlot != null && input.simulationSlot != null ? Math.abs(input.simulationSlot - input.preSlot) : null
   const approximate = slotGap != null && slotGap > 0
   if (approximate) {
     warnings.push({
       code: 'approximate_diff',
       severity: 'info',
-      message: `The simulation ran ${slotGap} slot(s) after the balances were read; busy accounts may include other transactions' changes.`,
+      message: `The simulation and the balance read were ${slotGap} slot(s) apart; busy accounts may include other transactions' changes.`,
     })
   }
   if (input.truncated) {
@@ -625,12 +630,26 @@ export async function simulateWithDiffs(
   let sim: Awaited<ReturnType<typeof simulateWithAccountsRpc>>
   try {
     try {
-      sim = await simulateWithAccountsRpc(rpcUrl, wireBase64, {
-        addresses: wantAccounts ? addresses : [],
-        innerInstructions,
-        minContextSlot: preSlot,
-        replaceRecentBlockhash: opts.replaceRecentBlockhash,
-      })
+      try {
+        sim = await simulateWithAccountsRpc(rpcUrl, wireBase64, {
+          addresses: wantAccounts ? addresses : [],
+          innerInstructions,
+          minContextSlot: preSlot,
+          replaceRecentBlockhash: opts.replaceRecentBlockhash,
+        })
+      } catch (err) {
+        // -32016 "Minimum context slot has not been reached": a load-balanced RPC sent the
+        // simulation to a node behind the one that served the pre-state read. ONE retry without
+        // minContextSlot; the slot difference is then reported as approximate.
+        if (!(err instanceof RpcJsonError) || err.code !== MIN_CONTEXT_SLOT_NOT_REACHED || preSlot == null || !spend(budget)) throw err
+        console.warn(`[simulation-diff] -32016 from ${rpcUrlHost(rpcUrl)}, retrying without minContextSlot`)
+        sim = await simulateWithAccountsRpc(rpcUrl, wireBase64, {
+          addresses: wantAccounts ? addresses : [],
+          innerInstructions,
+          minContextSlot: null,
+          replaceRecentBlockhash: opts.replaceRecentBlockhash,
+        })
+      }
     } catch (err) {
       // -32602: an RPC that does not support `innerInstructions` (or rejects the accounts list).
       // ONE retry without innerInstructions; never for 429 or timeouts.
@@ -647,6 +666,7 @@ export async function simulateWithDiffs(
   } catch (err) {
     if (isRpcRateLimitedError(err)) return failed(err, 'rpc_rate_limited')
     if (err instanceof RpcJsonError && err.code === -32602) return failed(err, 'invalid_params')
+    console.warn(`[simulation-diff] simulation failed on ${rpcUrlHost(rpcUrl)}: ${errMessage(err)}`)
     return failed(err, 'simulation_error')
   }
 

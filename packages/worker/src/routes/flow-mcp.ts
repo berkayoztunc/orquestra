@@ -37,6 +37,13 @@ import { run } from '../flow-engine/interpreter'
 import { getFlowSchemaDocument } from '../flow-engine/schema-docs'
 import type { FlowDocument } from '../flow-engine/fdl-schema'
 import type { NodeContext } from '../flow-engine/types'
+import {
+  flowNetworkProblem,
+  inputIssuesReason,
+  markDiffsUnavailable,
+  validateFlowInputs,
+  type FlowInputIssue,
+} from '../flow-engine/request-checks'
 import { FlowNotProvenError, publishFlowVersion } from '../services/flow-publisher'
 import { recordFlowRun } from '../services/flow-runs'
 import { listFlows, getFlowMetadata } from '../services/flow-catalog'
@@ -118,6 +125,12 @@ function systemErrorContent(toolName: string, err: unknown) {
       },
     ],
   }
+}
+
+/** isError content for a request rejected before running (bad inputs or unsupported network). */
+function invalidInputContent(reason: string, issues: FlowInputIssue[] = []) {
+  const lines = [`**Invalid input:** ${reason}`, ...issues.map((i) => `  - ${i.name} (${i.expected}): ${i.message}`)]
+  return { isError: true, content: [{ type: 'text' as const, text: lines.join('\n') }] }
 }
 
 type FlowMcpBindings = {
@@ -270,13 +283,14 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
       try {
         incrementEvent(env.DB, ctx, { eventType: EVENT_TYPE.mcp, toolId: MCP_TOOL.estimate_flow })
 
-        const { rpcUrl: resolvedRpc } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
+        const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
         const tx = validateTxOptions({ txVersion, env })
         const diffs = await allowDiffs(includeDiffs)
         const nodeCtx: NodeContext = { db: env.DB, cache: env.CACHE, idls: env.IDLS, rpcUrl: resolvedRpc, txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(env), ...(diffs ? { includeDiffs: true } : {}) }
 
-        const outcome = await estimateFlow(env.DB, nodeCtx, slug, inputs ?? {})
+        const outcome = await estimateFlow(env.DB, nodeCtx, slug, inputs ?? {}, { network: cluster })
         if (!outcome.ok) {
+          if (outcome.kind === 'invalid_input') return invalidInputContent(outcome.reason, outcome.errors)
           return { isError: true, content: [{ type: 'text', text: `**Not found:** ${outcome.reason} Call list_flows to see what exists.` }] }
         }
 
@@ -301,6 +315,7 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
           return { isError: true, content: [{ type: 'text', text: lines.join('\n') }] }
         }
 
+        if (includeDiffs && !diffs) markDiffsUnavailable(result.nodeOutputs)
         const lines = [
           ...highValueWarningLines(result.nodeOutputs),
           '**Run succeeded.** Watermark: `estimate` — no payment, nothing signed/submitted.',
@@ -378,7 +393,11 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
           return { isError: true, content: [{ type: 'text', text: lines.join('\n') }] }
         }
 
-        const { rpcUrl: resolvedRpc } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
+        const { rpcUrl: resolvedRpc, cluster } = resolveSolanaRpcUrl({ network: network ?? 'mainnet-beta', rpcUrlOverride: rpcUrl, env })
+        const networkProblem = flowNetworkProblem(compiled.plan.meta, cluster)
+        if (networkProblem) return invalidInputContent(networkProblem)
+        const issues = validateFlowInputs(compiled.plan.inputs, inputs ?? {})
+        if (issues.length > 0) return invalidInputContent(inputIssuesReason(issues), issues)
         const tx = validateTxOptions({ txVersion, env })
         const diffs = await allowDiffs(includeDiffs)
         const nodeCtx: NodeContext = { db: env.DB, cache: env.CACHE, idls: env.IDLS, rpcUrl: resolvedRpc, txVersion: tx.txVersion, txV1Disabled: isTxV1Disabled(env), ...(diffs ? { includeDiffs: true } : {}) }
@@ -433,6 +452,7 @@ export function registerFlowTools(server: McpServer, env: FlowMcpBindings, ctx: 
           return { isError: true, content: [{ type: 'text', text: lines.join('\n') }] }
         }
 
+        if (includeDiffs && !diffs) markDiffsUnavailable(result.nodeOutputs)
         return simulateSuccessContent(result.nodeOutputs, proofRecorded)
       } catch (err) {
         return systemErrorContent('simulate_flow', err)

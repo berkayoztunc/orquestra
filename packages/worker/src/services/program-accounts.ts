@@ -5,7 +5,9 @@ import {
   getDefinedTypeName,
   lookupType,
   resolveAccountFields,
+  resolveCodamaType,
   resolveDefinedType,
+  resolveType,
 } from './idl-parser'
 import {
   computeAccountDiscriminator,
@@ -59,6 +61,14 @@ export interface ProgramAccountsQueryResult {
   scanIncomplete: boolean
   filtersApplied: Array<{ type: 'dataSize'; dataSize: number } | { type: 'memcmp'; offset: number; bytes: string; source: string }>
   count: number
+  /**
+   * True when the RPC returned more matching accounts than `limit` and the extra ones were
+   * dropped with no `paginationKey` to resume from (plain getProgramAccounts). Narrow the
+   * filters, or use a Helius RPC (getProgramAccountsV2 pagination) to page through all.
+   */
+  truncated: boolean
+  /** Total matches the RPC returned, present only when `truncated`. */
+  totalMatched?: number
   accounts: Array<{
     address: string
     lamports: number
@@ -89,6 +99,27 @@ type ProgramAccountsRpcResult = {
   paginationKey: string | null
   method: 'getProgramAccounts' | 'getProgramAccountsV2'
 }
+
+/**
+ * A caller error in a program-account query (bad field filter, too many filters, …).
+ * `details` is always a list of human-readable strings; routes map this to a 400.
+ */
+export class ProgramAccountsQueryError extends Error {
+  readonly details: string[]
+  constructor(message: string, details: string[] = [message]) {
+    super(message)
+    this.name = 'ProgramAccountsQueryError'
+    this.details = details
+  }
+}
+
+/**
+ * Standard Solana RPC (Agave `MAX_GET_PROGRAM_ACCOUNT_FILTERS`, rpc/src/rpc.rs) rejects a
+ * getProgramAccounts call with more than 4 filters ("Too many filters provided; max 4").
+ * Counted over every filter sent: the accountType discriminator / dataSize, explicit
+ * dataSize, memcmp and fieldFilters.
+ */
+export const MAX_PROGRAM_ACCOUNT_FILTERS = 4
 
 const DEFAULT_LIMIT = 25
 const MAX_LIMIT = 100
@@ -223,10 +254,8 @@ function getFixedAnchorTypeSize(type: any, idl: AnchorIDL, depth = 0): number | 
 
   if (!type || typeof type !== 'object') return null
 
-  if (type.option !== undefined) {
-    const inner = getFixedAnchorTypeSize(type.option, idl, depth + 1)
-    return inner == null ? null : 1 + inner
-  }
+  // Borsh Option<T>: None is 1 byte, Some is 1 + size(T) — the size varies per account.
+  if (type.option !== undefined) return null
 
   if (type.vec !== undefined) return null
 
@@ -239,6 +268,11 @@ function getFixedAnchorTypeSize(type: any, idl: AnchorIDL, depth = 0): number | 
   const definedName = getDefinedTypeName(type)
   if (definedName) {
     const typeDef = lookupType(idl, definedName)
+    // A Borsh enum whose variants carry no data is a fixed 1-byte tag.
+    if (typeDef?.type?.kind === 'enum') {
+      const variants = ((typeDef.type as any).variants ?? []) as Array<{ fields?: unknown[] }>
+      return variants.length > 0 && variants.every((v) => !v.fields || v.fields.length === 0) ? 1 : null
+    }
     if (!typeDef || typeDef.type?.kind !== 'struct' || !typeDef.type.fields?.length) return null
     let total = 0
     for (const field of typeDef.type.fields) {
@@ -253,51 +287,59 @@ function getFixedAnchorTypeSize(type: any, idl: AnchorIDL, depth = 0): number | 
   return null
 }
 
+/** The first field whose size varies between accounts: every field after it has no fixed offset. */
+export interface VariableField {
+  field: string
+  type: string
+  offset: number
+}
+
+interface OffsetWalk {
+  offsets: Record<string, number>
+  /** Every field path seen, offset-resolvable or not. */
+  paths: string[]
+  variable?: VariableField
+}
+
 /**
- * Recursively populate `fieldOffsets` with both top-level and dot-path nested
- * field keys (e.g. "data.planId") for any field whose type is a defined
- * struct.
+ * Populate `walk.offsets` with top-level and dot-path nested field keys (e.g.
+ * "data.planId"). Struct-typed fields are descended into directly, so a struct's
+ * leading fields stay resolvable even when a later member is variable-size.
  *
- * IMPORTANT: defined-struct-typed fields are descended into directly, NOT
- * gated on `getFixedAnchorTypeSize(field.type, ...)` succeeding for the field
- * as a whole. That function has an all-or-nothing contract for defined
- * structs (any single unresolvable member — e.g. a trailing dynamic-size
- * field — makes the WHOLE struct's size `null`), which would otherwise
- * discard every earlier, perfectly-resolvable nested field's offset (e.g. a
- * struct's first field is resolvable even if its last field is a dynamic
- * string).
- *
- * Mutates `fieldOffsets` in place (so a partial result survives an
- * unresolvable field further along, at any depth), and returns the offset
- * immediately after the last field, or `null` once an unresolvable
- * (non-struct) field is hit — the null does not erase offsets already
- * recorded before that point.
+ * Once a variable-size field (Option, Vec, String, bytes, enum with data, …) is
+ * reached, its own start offset is still known but nothing after it is: the walk
+ * records it as `walk.variable` and keeps collecting field NAMES only, so callers can
+ * tell "unknown field" apart from "field after a variable-size field".
  */
 function collectAnchorFieldOffsets(
   fields: Array<{ name: string; type: any }>,
   idl: AnchorIDL,
-  startOffset: number,
+  startOffset: number | null,
   prefix: string,
-  fieldOffsets: Record<string, number>,
+  walk: OffsetWalk,
   depth = 0,
 ): number | null {
   let offset = startOffset
   for (const field of fields) {
     const path = prefix ? `${prefix}.${field.name}` : field.name
+    walk.paths.push(path)
     const definedName = getDefinedTypeName(field.type)
-    const nested = definedName ? resolveDefinedType(idl, definedName) : null
+    const nested = definedName && depth < 10 ? resolveDefinedType(idl, definedName) : null
 
     if (nested && nested.kind === 'struct' && nested.fields.length) {
-      fieldOffsets[path] = offset
-      const consumed = collectAnchorFieldOffsets(nested.fields, idl, offset, path, fieldOffsets, depth + 1)
-      if (consumed == null) return null // an unresolvable field inside this struct — everything after it (including sibling top-level fields) is unknown
-      offset = consumed
+      if (offset !== null) walk.offsets[path] = offset
+      offset = collectAnchorFieldOffsets(nested.fields, idl, offset, path, walk, depth + 1)
       continue
     }
 
+    if (offset === null) continue
     const size = getFixedAnchorTypeSize(field.type, idl, depth)
-    if (size == null) return null
-    fieldOffsets[path] = offset
+    if (size == null) {
+      walk.variable ??= { field: path, type: resolveType(field.type), offset }
+      offset = null
+      continue
+    }
+    walk.offsets[path] = offset
     offset += size
   }
   return offset
@@ -306,15 +348,21 @@ function collectAnchorFieldOffsets(
 export function getAnchorAccountLayout(
   idl: AnchorIDL,
   accountType: string,
-): { account: AnchorAccount; size: number | null; fieldOffsets: Record<string, number> } | null {
+): { account: AnchorAccount; size: number | null; fieldOffsets: Record<string, number>; fieldPaths: string[]; variableField?: VariableField } | null {
   const account = (idl.accounts || []).find((acc) => acc.name === accountType)
   if (!account) return null
 
   const resolved = resolveAccountFields(idl, account)
-  const fieldOffsets: Record<string, number> = {}
-  const endOffset = collectAnchorFieldOffsets(resolved.fields, idl, 8, '', fieldOffsets)
+  const walk: OffsetWalk = { offsets: {}, paths: [] }
+  const endOffset = collectAnchorFieldOffsets(resolved.fields, idl, 8, '', walk)
 
-  return { account, size: endOffset, fieldOffsets }
+  return {
+    account,
+    size: endOffset,
+    fieldOffsets: walk.offsets,
+    fieldPaths: walk.paths,
+    ...(walk.variable ? { variableField: walk.variable } : {}),
+  }
 }
 
 function getFixedCodamaTypeSize(type: CodamaTypeNode, idl: CodamaIDL, depth = 0): number | null {
@@ -353,6 +401,8 @@ function getFixedCodamaTypeSize(type: CodamaTypeNode, idl: CodamaIDL, depth = 0)
     case 'setTypeNode':
       return null
     case 'optionTypeNode': {
+      // Only `fixed` options pad None to the item size; otherwise None is just the prefix.
+      if (!(type as any).fixed) return null
       const inner = getFixedCodamaTypeSize(type.item, idl, depth + 1)
       if (inner == null) return null
       const prefix = type.prefix ? getFixedCodamaTypeSize(type.prefix, idl, depth + 1) : 1
@@ -387,8 +437,11 @@ function getFixedCodamaTypeSize(type: CodamaTypeNode, idl: CodamaIDL, depth = 0)
       const typeDef = (idl.program.definedTypes || []).find((t) => t.name === type.name)
       return typeDef ? getFixedCodamaTypeSize(typeDef.type, idl, depth + 1) : null
     }
-    case 'enumTypeNode':
-      return null
+    case 'enumTypeNode': {
+      const variants = type.variants || []
+      if (!variants.length || !variants.every((v) => v.kind === 'enumEmptyVariantTypeNode')) return null
+      return type.size ? getFixedCodamaTypeSize(type.size, idl, depth + 1) : 1
+    }
     default:
       return null
   }
@@ -408,58 +461,46 @@ function codamaDiscriminatorBytes(discriminator: any): number[] {
   return []
 }
 
-/**
- * Recursively populate `fieldOffsets` with both top-level and dot-path nested
- * field keys (e.g. "data.planId") for any field whose type is a struct
- * (inline `structTypeNode` or a `definedTypeLinkNode` pointing at one).
- *
- * IMPORTANT: struct-typed fields are descended into directly, NOT gated on
- * `getFixedCodamaTypeSize(field.type, ...)` succeeding for the field as a
- * whole. `getFixedCodamaTypeSize` has an all-or-nothing contract for structs
- * (any single unresolvable member — e.g. a trailing dynamic-size field —
- * makes the WHOLE struct's size `null`), which would otherwise discard every
- * earlier, perfectly-resolvable nested field's offset (e.g. a struct's first
- * field `planId` is resolvable even if its last field is a dynamic string).
- *
- * Mutates `fieldOffsets` in place (so a partial result survives an
- * unresolvable field further along, at any depth), and returns the offset
- * immediately after the last field, or `null` once an unresolvable
- * (non-struct) field is hit — the null does not erase offsets already
- * recorded before that point.
- */
+/** Codama v1 counterpart of `collectAnchorFieldOffsets` (same contract). */
 function collectCodamaFieldOffsets(
   fields: Array<{ name: string; type: CodamaTypeNode }>,
   idl: CodamaIDL,
-  startOffset: number,
+  startOffset: number | null,
   prefix: string,
-  fieldOffsets: Record<string, number>,
+  walk: OffsetWalk,
   depth = 0,
 ): number | null {
   let offset = startOffset
   for (const field of fields) {
     const path = prefix ? `${prefix}.${field.name}` : field.name
+    walk.paths.push(path)
     const fieldType = field.type
 
     let nestedFields: Array<{ name: string; type: CodamaTypeNode }> | null = null
-    if (fieldType.kind === 'structTypeNode') {
-      nestedFields = fieldType.fields || []
-    } else if (fieldType.kind === 'definedTypeLinkNode') {
-      const linkName = fieldType.name
-      const typeDef = (idl.program.definedTypes || []).find((t) => t.name === linkName)
-      if (typeDef?.type?.kind === 'structTypeNode') nestedFields = typeDef.type.fields || []
+    if (depth < 12) {
+      if (fieldType.kind === 'structTypeNode') {
+        nestedFields = fieldType.fields || []
+      } else if (fieldType.kind === 'definedTypeLinkNode') {
+        const linkName = fieldType.name
+        const typeDef = (idl.program.definedTypes || []).find((t) => t.name === linkName)
+        if (typeDef?.type?.kind === 'structTypeNode') nestedFields = typeDef.type.fields || []
+      }
     }
 
     if (nestedFields) {
-      fieldOffsets[path] = offset
-      const consumed = collectCodamaFieldOffsets(nestedFields, idl, offset, path, fieldOffsets, depth + 1)
-      if (consumed == null) return null // an unresolvable field inside this struct — everything after it (including sibling top-level fields) is unknown
-      offset = consumed
+      if (offset !== null) walk.offsets[path] = offset
+      offset = collectCodamaFieldOffsets(nestedFields, idl, offset, path, walk, depth + 1)
       continue
     }
 
+    if (offset === null) continue
     const size = getFixedCodamaTypeSize(fieldType, idl, depth)
-    if (size == null) return null
-    fieldOffsets[path] = offset
+    if (size == null) {
+      walk.variable ??= { field: path, type: resolveCodamaType(fieldType), offset }
+      offset = null
+      continue
+    }
+    walk.offsets[path] = offset
     offset += size
   }
   return offset
@@ -468,7 +509,7 @@ function collectCodamaFieldOffsets(
 export function getCodamaAccountLayout(
   idl: CodamaIDL,
   accountType: string,
-): { account: CodamaIDL['program']['accounts'][number]; size: number | null; fieldOffsets: Record<string, number>; startOffset: number; discriminatorBytes: number[]; sizeDiscriminator?: number } | null {
+): { account: CodamaIDL['program']['accounts'][number]; size: number | null; fieldOffsets: Record<string, number>; fieldPaths: string[]; variableField?: VariableField; startOffset: number; discriminatorBytes: number[]; sizeDiscriminator?: number } | null {
   const account = (idl.program.accounts || []).find((acc) => acc.name === accountType)
   if (!account) return null
 
@@ -477,17 +518,19 @@ export function getCodamaAccountLayout(
   const constantDisc = discriminators.find((d) => d.kind === 'constantDiscriminatorNode' || d.kind === 'accountDiscriminatorNode')
   const discriminatorBytes = codamaDiscriminatorBytes(constantDisc)
   const startOffset = sizeDisc ? 0 : discriminatorBytes.length || 8
-  const fieldOffsets: Record<string, number> = {}
+  const walk: OffsetWalk = { offsets: {}, paths: [] }
   let endOffset: number | null = startOffset
 
   if (account.data?.kind === 'structTypeNode') {
-    endOffset = collectCodamaFieldOffsets(account.data.fields || [], idl, startOffset, '', fieldOffsets)
+    endOffset = collectCodamaFieldOffsets(account.data.fields || [], idl, startOffset, '', walk)
   }
 
   return {
     account,
     size: typeof sizeDisc?.size === 'number' ? sizeDisc.size : endOffset,
-    fieldOffsets,
+    fieldOffsets: walk.offsets,
+    fieldPaths: walk.paths,
+    ...(walk.variable ? { variableField: walk.variable } : {}),
     startOffset,
     discriminatorBytes,
     sizeDiscriminator: typeof sizeDisc?.size === 'number' ? sizeDisc.size : undefined,
@@ -512,7 +555,7 @@ async function buildProgramAccountFilters(
   if (input.accountType) {
     if (isCodamaV2(idl)) {
       v2Layout = accountLayoutV2(idl as unknown as CodamaV2IDL, input.accountType) ?? undefined
-      if (!v2Layout) throw new Error(`Account type "${input.accountType}" not found in IDL`)
+      if (!v2Layout) throw new ProgramAccountsQueryError(`Account type "${input.accountType}" not found in IDL`)
       // Codama v2 discriminators are explicit: only what the IDL declares is used as a filter.
       if (v2Layout.sizeDiscriminator != null && input.dataSize == null) {
         rpcFilters.push({ dataSize: v2Layout.sizeDiscriminator })
@@ -525,7 +568,7 @@ async function buildProgramAccountFilters(
       }
     } else if (detectIDLFormat(idl) === 'codama') {
       codamaLayout = getCodamaAccountLayout(idl as CodamaIDL, input.accountType)
-      if (!codamaLayout) throw new Error(`Account type "${input.accountType}" not found in IDL`)
+      if (!codamaLayout) throw new ProgramAccountsQueryError(`Account type "${input.accountType}" not found in IDL`)
       if (codamaLayout.sizeDiscriminator != null && input.dataSize == null) {
         rpcFilters.push({ dataSize: codamaLayout.sizeDiscriminator })
         filtersApplied.push({ type: 'dataSize', dataSize: codamaLayout.sizeDiscriminator })
@@ -541,7 +584,7 @@ async function buildProgramAccountFilters(
       }
     } else {
       anchorLayout = getAnchorAccountLayout(idl as AnchorIDL, input.accountType)
-      if (!anchorLayout) throw new Error(`Account type "${input.accountType}" not found in IDL`)
+      if (!anchorLayout) throw new ProgramAccountsQueryError(`Account type "${input.accountType}" not found in IDL`)
       const bytes = bs58.encode(Uint8Array.from(await getAnchorDiscriminatorBytes(anchorLayout.account)))
       rpcFilters.push({ memcmp: { offset: 0, bytes } })
       filtersApplied.push({ type: 'memcmp', offset: 0, bytes, source: `accountType:${input.accountType}` })
@@ -571,15 +614,55 @@ async function buildProgramAccountFilters(
     filtersApplied.push({ type: 'memcmp', offset: filter.offset, bytes: filter.bytes, source: 'memcmp' })
   }
 
+  const layout = anchorLayout ?? codamaLayout ?? v2Layout
+  const fieldErrors: string[] = []
   for (const filter of input.fieldFilters || []) {
-    if (!input.accountType) throw new Error('fieldFilters require accountType so field offsets can be resolved')
-    const offset = anchorLayout?.fieldOffsets[filter.field] ?? codamaLayout?.fieldOffsets[filter.field] ?? v2Layout?.fieldOffsets[filter.field]
-    if (offset == null) throw new Error(`Field "${filter.field}" not found or is not offset-resolvable for account type "${input.accountType}"`)
+    if (!input.accountType || !layout) {
+      throw new ProgramAccountsQueryError('fieldFilters require accountType so field offsets can be resolved')
+    }
+    const offset = layout.fieldOffsets[filter.field]
+    if (offset == null) {
+      fieldErrors.push(fieldFilterError(filter.field, input.accountType, layout))
+      continue
+    }
     rpcFilters.push({ memcmp: { offset, bytes: filter.bytes } })
     filtersApplied.push({ type: 'memcmp', offset, bytes: filter.bytes, source: `field:${filter.field}` })
   }
+  if (fieldErrors.length) {
+    throw new ProgramAccountsQueryError(fieldErrors[0], fieldErrors)
+  }
+
+  if (rpcFilters.length > MAX_PROGRAM_ACCOUNT_FILTERS) {
+    const sources = filtersApplied.map((f) => (f.type === 'dataSize' ? `dataSize ${f.dataSize}` : `memcmp@${f.offset} (${f.source})`))
+    throw new ProgramAccountsQueryError(
+      `Too many filters: ${rpcFilters.length} (max ${MAX_PROGRAM_ACCOUNT_FILTERS}). Solana RPC rejects getProgramAccounts with more than ${MAX_PROGRAM_ACCOUNT_FILTERS} filters; accountType adds its own discriminator filter. Drop some filters and narrow the rest client-side.`,
+      [
+        `Too many filters: ${rpcFilters.length} (max ${MAX_PROGRAM_ACCOUNT_FILTERS}). Solana RPC rejects getProgramAccounts with more than ${MAX_PROGRAM_ACCOUNT_FILTERS} filters.`,
+        `Filters counted: ${sources.join(', ')}`,
+      ],
+    )
+  }
 
   return { rpcFilters, filtersApplied, anchorLayout, codamaLayout, v2Layout }
+}
+
+/** Why a field filter has no fixed offset, phrased for the caller. */
+function fieldFilterError(
+  field: string,
+  accountType: string,
+  layout: { fieldPaths: string[]; variableField?: VariableField },
+): string {
+  if (!layout.fieldPaths.includes(field)) {
+    return `Field "${field}" not found in account type "${accountType}" (available: ${layout.fieldPaths.join(', ') || 'none'})`
+  }
+  const v = layout.variableField
+  if (v && v.field === field) {
+    return `Field "${field}" of "${accountType}" is variable-size (${v.type}) and cannot be matched by a fieldFilter. It starts at byte offset ${v.offset}; if you know its encoding (including any Option tag or length prefix), use a raw memcmp filter at offset ${v.offset}.`
+  }
+  if (v) {
+    return `Field "${field}" of "${accountType}" is not offset-resolvable: it comes after the variable-size field "${v.field}" (${v.type}, starting at byte ${v.offset}), so its byte offset differs between accounts and a memcmp filter would silently miss matches. If you know the layout of the accounts you want (e.g. "${v.field}" is always present with a known size), use a raw memcmp filter with the explicit offset.`
+  }
+  return `Field "${field}" of "${accountType}" is not offset-resolvable`
 }
 
 async function decodeProgramAccount(
@@ -798,6 +881,9 @@ export async function queryProgramAccounts(opts: {
   }
 
   const limited = rpcResult.accounts.slice(0, input.limit)
+  // Plain getProgramAccounts returns every match at once; anything past `limit` is dropped
+  // here and there is no cursor to resume from, so say so instead of cutting silently.
+  const truncated = rpcResult.accounts.length > input.limit
 
   const accounts = []
   for (const item of limited) {
@@ -830,6 +916,8 @@ export async function queryProgramAccounts(opts: {
     scanIncomplete,
     filtersApplied,
     count: accounts.length,
+    truncated,
+    ...(truncated ? { totalMatched: rpcResult.accounts.length } : {}),
     accounts,
   }
 }

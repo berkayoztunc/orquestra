@@ -13,6 +13,14 @@ import { compile, type FlowPlan } from '../flow-engine/compiler'
 import { run, type RunResult } from '../flow-engine/interpreter'
 import type { FlowDocument } from '../flow-engine/fdl-schema'
 import type { NodeContext } from '../flow-engine/types'
+import {
+  flowNetworkProblem,
+  inputIssuesReason,
+  resolveDeclaredOutputs,
+  validateFlowInputs,
+  type FlowInputIssue,
+  type FlowNetwork,
+} from '../flow-engine/request-checks'
 
 const planCache = new Map<string, FlowPlan>()
 
@@ -39,14 +47,32 @@ export interface EstimateFlowOutcome {
   versionHash: string
   latencyMs: number
   result: RunResult
+  /** Declared output name → value (see resolveDeclaredOutputs). Empty when the run failed. */
+  declaredOutputs: Record<string, unknown>
 }
 
 export type EstimateFlowResult =
   | { ok: true; outcome: EstimateFlowOutcome }
   | { ok: false; kind: 'not_found'; reason: string }
+  /** Rejected before running: `errors` lists bad inputs; `supportedNetworks` is set for a network mismatch. */
+  | { ok: false; kind: 'invalid_input'; reason: string; errors?: FlowInputIssue[]; supportedNetworks?: string[] }
 
-/** Looks up a published flow by slug, compiles (cached), and runs it against `inputs`. */
-export async function estimateFlow(db: D1Database, ctx: NodeContext, slug: string, inputs: Record<string, unknown>): Promise<EstimateFlowResult> {
+export interface EstimateFlowOptions {
+  /** The parsed request network (parseFlowNetwork). Checked against `meta.networks` when given. */
+  network?: FlowNetwork | 'custom'
+}
+
+/**
+ * Looks up a published flow by slug, compiles (cached), checks the request network and
+ * inputs against the flow's declared contract, and runs it against `inputs`.
+ */
+export async function estimateFlow(
+  db: D1Database,
+  ctx: NodeContext,
+  slug: string,
+  inputs: Record<string, unknown>,
+  opts: EstimateFlowOptions = {},
+): Promise<EstimateFlowResult> {
   const row = await db
     .prepare(
       `SELECT v.content_hash, v.fdl_json
@@ -62,9 +88,18 @@ export async function estimateFlow(db: D1Database, ctx: NodeContext, slug: strin
   }
 
   const plan = await compilePlan(row.fdl_json, row.content_hash)
+
+  if (opts.network) {
+    const problem = flowNetworkProblem(plan.meta, opts.network)
+    if (problem) return { ok: false, kind: 'invalid_input', reason: problem, supportedNetworks: plan.meta.networks ?? [] }
+  }
+  const issues = validateFlowInputs(plan.inputs, inputs)
+  if (issues.length > 0) return { ok: false, kind: 'invalid_input', reason: inputIssuesReason(issues), errors: issues }
+
   const startedAt = Date.now()
   const result = await run(plan, inputs, ctx)
   const latencyMs = Date.now() - startedAt
 
-  return { ok: true, outcome: { versionHash: row.content_hash, latencyMs, result } }
+  const declaredOutputs = result.ok ? resolveDeclaredOutputs(plan, result.nodeOutputs) : {}
+  return { ok: true, outcome: { versionHash: row.content_hash, latencyMs, result, declaredOutputs } }
 }

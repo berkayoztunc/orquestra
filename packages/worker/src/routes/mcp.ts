@@ -1444,6 +1444,9 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
           ...(result.scanIncomplete
             ? [`Scan incomplete: stopped after ${result.rpcPages} RPC pages before collecting the requested number of matches. More matching accounts may exist; pass the paginationKey above to continue.`]
             : []),
+          ...(result.truncated
+            ? [`Truncated: the RPC matched ${result.totalMatched} accounts but only ${result.count} were returned (limit). There is no cursor on this RPC; narrow the filters to see the rest.`]
+            : []),
           '',
           '**Filters applied:**',
         ]
@@ -1493,7 +1496,8 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
     'Pass the wire transaction bytes as base64 (recommended) or base58. ' +
     'No IDL or projectId is required — useful when the transaction was built externally ' +
     '(e.g. with a custom 1-byte discriminator) and you need preflight validation. ' +
-    'Returns success/failure, compute units consumed, and the raw RPC logs.',
+    'The blockhash is replaced at simulation time, so a stale one does not fail it. ' +
+    'Returns success/failure, compute units consumed, and the raw RPC logs. An undecodable transaction or an RPC failure is reported as an error, not as a failed transaction.',
     simulateTransactionSchema,
     async ({ serializedTransaction, encoding, network, rpcUrl, includeDiffs }) => {
       try {
@@ -1506,9 +1510,10 @@ function createServer(env: Bindings, ctx: ExecutionContext, scopeKey?: string, c
         })
 
         const diffs = await allowDiffs(includeDiffs)
-        const result = diffs.include
-          ? await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc, { includeDiffs: true })
-          : await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
+        const result = await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc, {
+          strict: true,
+          includeDiffs: diffs.include,
+        })
 
         const lines = [
           ...balanceWarningLines(result.balanceChanges),

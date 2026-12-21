@@ -4,9 +4,9 @@ import { buildRateLimit, explainRateLimit, consumeRateLimit, clientIdentifier, D
 import { invalidateCache } from '../middleware/cache'
 import { getInstruction, detectIDLFormat } from '../services/idl-parser'
 import type { AnchorIDL, CodamaIDL } from '../services/idl-parser'
-import { buildTransaction, validateBuildRequest, simulateRawTransaction, setBlockhashCacheDisabled } from '../services/tx-builder'
+import { buildTransaction, validateBuildRequest, simulateRawTransaction, setBlockhashCacheDisabled, InvalidTransactionError, SimulationRpcError } from '../services/tx-builder'
 import { resolveSolanaRpcUrl, rpcUrlHost, fetchAccountInfo, RpcUrlNotAllowedError } from '../utils/solana-rpc'
-import { derivePda, deriveCodamaPda } from '../services/pda'
+import { derivePda, deriveCodamaPda, PdaSeedError } from '../services/pda'
 import { isCodamaV2 } from '../services/codama-v2/detect'
 import type { CodamaV2IDL } from '../services/codama-v2/types'
 import { derivePdaV2 } from '../services/codama-v2/pda'
@@ -14,7 +14,7 @@ import { decodeAccountV2, detectAccountV2, valueLabelsFor } from '../services/co
 import { MissingInputError } from '../services/codama-v2/instructions'
 import { rootCtx } from '../services/codama-v2/codec'
 import { detectAccountType, deserializeAccountData, detectCodamaAccountType, deserializeCodamaAccountData } from '../services/account-parser'
-import { queryProgramAccounts, normalizeProgramAccountsQuery } from '../services/program-accounts'
+import { queryProgramAccounts, normalizeProgramAccountsQuery, ProgramAccountsQueryError } from '../services/program-accounts'
 import { generateDocumentation } from '../services/doc-generator'
 import { PROGRAM_ACCOUNTS_SELECTOR_ERROR, hasProgramAccountsSelector, validatePdaRequest } from '../services/validation'
 import { fetchAnchorIDLFromChain } from '../services/idl-fetcher'
@@ -32,6 +32,15 @@ import { explainTransaction } from '../services/tx-explainer'
 import { TxDecodeError } from '../services/tx-decode'
 import { fetchIDLByProgramId } from '../services/idl-fetch'
 import { inspectSolanaEntity } from '../services/solana-explorer'
+import bs58 from 'bs58'
+
+function isBase58Pubkey(value: string): boolean {
+  try {
+    return bs58.decode(value).length === 32
+  } catch {
+    return false
+  }
+}
 
 function getCurrentTimestamp(): string {
   return new Date().toISOString()
@@ -1031,6 +1040,20 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
     if (!body.accounts || !body.args || !body.feePayer) {
       return c.json({ error: 'Missing required fields: accounts, args, feePayer' }, 400)
     }
+    if (body.remainingAccounts !== undefined) {
+      const bad = !Array.isArray(body.remainingAccounts)
+        ? 'remainingAccounts must be an array'
+        : body.remainingAccounts
+            .map((m, i) =>
+              !m || typeof m.pubkey !== 'string' || !isBase58Pubkey(m.pubkey)
+                ? `remainingAccounts[${i}].pubkey must be a base58 public key`
+                : (m.isSigner !== undefined && typeof m.isSigner !== 'boolean') || (m.isWritable !== undefined && typeof m.isWritable !== 'boolean')
+                  ? `remainingAccounts[${i}].isSigner / isWritable must be booleans`
+                  : null,
+            )
+            .find(Boolean)
+      if (bad) return c.json({ error: bad }, 400)
+    }
 
     // Opt-in only: omitted → unchanged legacy behavior. Bad combos / kill switch → 400.
     const tx = validateTxOptions({ txVersion: body.txVersion, txConfig: body.txConfig, env: c.env as any })
@@ -1093,7 +1116,7 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
         txVersion: tx.txVersion,
         txConfig: tx.txConfig,
         ...(body.ensureAtas === false ? { ensureAtas: false } : {}),
-        ...(isCodama && Array.isArray(body.remainingAccounts) ? { remainingAccounts: body.remainingAccounts } : {}),
+        ...(Array.isArray(body.remainingAccounts) ? { remainingAccounts: body.remainingAccounts } : {}),
         ...(isCodama && body.namedRemainingAccounts && typeof body.namedRemainingAccounts === 'object' ? { namedRemainingAccounts: body.namedRemainingAccounts } : {}),
       },
       data.programId,
@@ -1127,19 +1150,32 @@ app.post('/:projectId/instructions/:name/build', buildRateLimit, optionalAuthMid
 // ── PDA Derivation ────────────────────────────────────
 
 // List all PDA accounts and their seed requirements
-app.get('/:projectId/pda', async (c) => {
+app.get('/:projectId/pda', optionalAuthMiddleware, async (c) => {
   const projectId = c.req.param('projectId')
 
   try {
     const summary = await getPublicIdlSummary({ db: c.env?.DB, kv: c.env?.IDLS, projectId })
-    if (!summary) {
-      return c.json({ error: 'Project not found or not public' }, 404)
+    if (summary) {
+      return c.json({
+        projectId,
+        programId: summary.programId,
+        pdaAccounts: summary.pdaAccounts,
+      })
     }
 
+    // Not public (or no cached summary): same visibility rule as derive/fetch/query —
+    // the owner of a private project can still list its PDAs. Never cached for others,
+    // since the response cache skips authenticated requests.
+    const data = await getProjectIDL(c.env?.DB, c.env?.IDLS, projectId, c.get('userId') as string | undefined)
+    if (!data) {
+      return c.json({ error: 'Project not found or not public' }, 404)
+    }
+    const { buildIdlSummary } = await import('../services/idl-summary')
+    const built = buildIdlSummary({ projectId, programId: data.programId, idl: data.idl as AnchorIDL | CodamaIDL })
     return c.json({
       projectId,
-      programId: summary.programId,
-      pdaAccounts: summary.pdaAccounts,
+      programId: data.programId,
+      pdaAccounts: built.pdaAccounts,
     })
   } catch (err) {
     const rpcError = rpcErrorResponse(c, err)
@@ -1160,11 +1196,24 @@ app.post('/:projectId/pda/derive', optionalAuthMiddleware, async (c) => {
     }
 
     const { instruction, account, seedValues } = validation.data!
+    const network = (body as Record<string, unknown>).network
+    const rpcUrlOverride = (body as Record<string, unknown>).rpcUrl
+    if ((network !== undefined && typeof network !== 'string') || (rpcUrlOverride !== undefined && typeof rpcUrlOverride !== 'string')) {
+      return c.json({ error: 'Invalid PDA request', details: [{ field: 'network', message: 'network and rpcUrl must be strings' }] }, 400)
+    }
 
     const data = await getProjectIDL(c.env?.DB, c.env?.IDLS, projectId, c.get('userId') as string | undefined)
     if (!data) {
       return c.json({ error: 'Project not found or not public' }, 404)
     }
+
+    // Same RPC resolution as the MCP derive_pda tool: Anchor seeds with a dotted path
+    // (e.g. `board.round_id`) read a field from an on-chain account.
+    const { rpcUrl } = resolveSolanaRpcUrl({
+      network: (network as string | undefined) ?? 'mainnet-beta',
+      rpcUrlOverride: rpcUrlOverride as string | undefined,
+      env: c.env,
+    })
 
     // ── Codama v2: program.pdas by name, or an instruction account's PDA default ──
     if (isCodamaV2(data.idl)) {
@@ -1187,12 +1236,17 @@ app.post('/:projectId/pda/derive', optionalAuthMiddleware, async (c) => {
       instruction,
       account,
       seedValues,
+      rpcUrl,
     )
 
     return c.json(result)
   } catch (err) {
     const rpcError = rpcErrorResponse(c, err)
     if (rpcError) return rpcError
+    if (err instanceof RpcUrlNotAllowedError) {
+      return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
+    }
+    if (err instanceof PdaSeedError) return c.json({ error: 'Invalid PDA seed', details: err.message, code: 'INVALID_SEED' }, 400)
     return c.json({ error: 'Failed to derive PDA', details: (err as Error).message }, 400)
   }
 })
@@ -1202,6 +1256,7 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
   const projectId = c.req.param('projectId')
   const address = c.req.param('address')
   const network = c.req.query('network') || 'mainnet-beta'
+  const rpcUrlOverride = c.req.query('rpcUrl')
 
   // Basic address validation
   if (!address || address.length < 32 || address.length > 44) {
@@ -1214,12 +1269,14 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
       return c.json({ error: 'Project not found or not public' }, 404)
     }
 
-    const { rpcUrl, cluster } = resolveSolanaRpcUrl({ network, env: c.env })
+    const { rpcUrl, cluster } = resolveSolanaRpcUrl({ network, rpcUrlOverride, env: c.env })
 
     let rawInfo
     try {
       rawInfo = await fetchAccountInfo(address, rpcUrl)
     } catch (rpcErr) {
+      const rpcError = rpcErrorResponse(c, rpcErr)
+      if (rpcError) return rpcError
       return c.json(
         { error: 'RPC request failed', details: (rpcErr as Error).message, rpcHost: rpcUrlHost(rpcUrl) },
         502,
@@ -1278,10 +1335,17 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
       }
     }
 
+    // `programId` is the project's program; `owner` is who actually owns the account.
+    // An account owned by another program is still returned, with a warning.
+    const ownerMismatch = rawInfo.owner !== data.programId
     return c.json({
       address,
       accountType: accountTypeName,
-      programId: rawInfo.owner,
+      programId: data.programId,
+      owner: rawInfo.owner,
+      ...(ownerMismatch
+        ? { warning: `Account is owned by ${rawInfo.owner}, not this project's program ${data.programId}; decoding with this project's IDL may be meaningless.` }
+        : {}),
       lamports: rawInfo.lamports,
       executable: rawInfo.executable,
       rentEpoch: rawInfo.rentEpoch,
@@ -1295,6 +1359,9 @@ app.get('/:projectId/pda/fetch/:address', optionalAuthMiddleware, async (c) => {
   } catch (err) {
     const rpcError = rpcErrorResponse(c, err)
     if (rpcError) return rpcError
+    if (err instanceof RpcUrlNotAllowedError) {
+      return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
+    }
     return c.json({ error: 'Failed to fetch account', details: (err as Error).message }, 500)
   }
 })
@@ -1373,7 +1440,8 @@ app.post('/:projectId/program-accounts/query', optionalAuthMiddleware, async (c)
     }
 
     if (errors.length > 0) {
-      return c.json({ error: 'Invalid program account query', details: errors }, 400)
+      // `details` is always a list of strings on this route.
+      return c.json({ error: 'Invalid program account query', details: errors.map((e) => `${e.field}: ${e.message}`) }, 400)
     }
 
     const data = await getProjectIDL(c.env?.DB, c.env?.IDLS, projectId, c.get('userId') as string | undefined)
@@ -1403,15 +1471,14 @@ app.post('/:projectId/program-accounts/query', optionalAuthMiddleware, async (c)
     if (err instanceof RpcUrlNotAllowedError) {
       return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
     }
-    const message = (err as Error).message
-    const isClientError =
-      message.includes('not found in IDL') ||
-      message.includes('fieldFilters require accountType') ||
-      message.includes('not offset-resolvable')
-    return c.json(
-      { error: isClientError ? 'Invalid program account query' : 'Failed to query program accounts', details: message },
-      isClientError ? 400 : 500,
-    )
+    if (err instanceof ProgramAccountsQueryError) {
+      const details = (err as { details?: unknown }).details
+      return c.json({
+        error: 'Invalid program account query',
+        details: Array.isArray(details) ? details.map(String) : [(err as Error).message],
+      }, 400)
+    }
+    return c.json({ error: 'Failed to query program accounts', details: [(err as Error).message] }, 500)
   }
 })
 
@@ -2108,7 +2175,7 @@ app.get('/:projectId/idl', optionalAuthMiddleware, async (c) => {
  * Body: { serializedTransaction: string, encoding?: 'base64'|'base58', network?: string, rpcUrl?: string }
  */
 app.post('/tx/simulate', buildRateLimit, async (c) => {
-  let body: { serializedTransaction?: string; encoding?: string; network?: string; rpcUrl?: string; includeDiffs?: boolean }
+  let body: { serializedTransaction?: string; encoding?: string; network?: string; rpcUrl?: string; includeDiffs?: boolean; replaceRecentBlockhash?: boolean }
   try {
     body = await c.req.json()
   } catch {
@@ -2132,9 +2199,11 @@ app.post('/tx/simulate', buildRateLimit, async (c) => {
     })
 
     const diffs = await allowDiffs(c, body.includeDiffs === true)
-    const result = diffs.include
-      ? await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc, { includeDiffs: true })
-      : await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc)
+    const result = await simulateRawTransaction(serializedTransaction, encoding, resolvedRpc, {
+      strict: true,
+      includeDiffs: diffs.include,
+      replaceRecentBlockhash: body.replaceRecentBlockhash !== false,
+    })
     if (diffs.limited) return c.json({ ...result, balanceChanges: null, balanceChangesUnavailableReason: 'diff_rate_limited' })
     return c.json(result)
   } catch (err: any) {
@@ -2143,6 +2212,8 @@ app.post('/tx/simulate', buildRateLimit, async (c) => {
     if (err instanceof RpcUrlNotAllowedError) {
       return c.json({ error: err.message, code: 'RPC_URL_NOT_ALLOWED' }, 400)
     }
+    if (err instanceof InvalidTransactionError) return c.json({ error: err.message, code: err.code }, 400)
+    if (err instanceof SimulationRpcError) return c.json({ error: `The RPC could not simulate the transaction: ${err.message}`, code: err.code }, 502)
     return c.json({ error: err.message }, 500)
   }
 })
